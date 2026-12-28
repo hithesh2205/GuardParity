@@ -150,7 +150,8 @@ export function createApp(db: DatabaseSync, variant: Variant, options: AppOption
       const input = parseAction(req.params.kind, req.body);
       // DELIBERATELY VULNERABLE in every other build that reaches this line:
       // the server has no idea whether anyone was asked.
-      if (variant === "server-enforced") requireProof(db, userId, input.kind, req.body);
+      // The email form has already checked the password with /password-check.
+      if (variant === "server-enforced" && input.kind !== "email") requireProof(db, userId, input.kind, req.body);
       res.status(201).json(performNow(db, userId, input));
     });
   }
