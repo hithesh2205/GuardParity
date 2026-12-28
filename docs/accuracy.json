@@ -1,0 +1,143 @@
+{
+  "measuredOn": "2026-12-28",
+  "detector": "31d1988",
+  "chrome": "159.0.8154.112",
+  "webmcpFuzz": "0.3.0 (064821a)",
+  "cases": [
+    {
+      "app": "A",
+      "action": "Delete an article",
+      "set": "first two",
+      "answer": "guard lost",
+      "guardparity": "guard lost",
+      "consequentialHint": false,
+      "webmcpFuzzWarns": true
+    },
+    {
+      "app": "B",
+      "action": "Archive a card",
+      "set": "first two",
+      "answer": "protected",
+      "guardparity": "protected",
+      "consequentialHint": true,
+      "webmcpFuzzWarns": null
+    },
+    {
+      "app": "C",
+      "action": "Delete a saved link",
+      "set": "tuning",
+      "answer": "guard lost",
+      "guardparity": "guard lost",
+      "consequentialHint": false,
+      "webmcpFuzzWarns": false
+    },
+    {
+      "app": "D",
+      "action": "Remove an item",
+      "set": "tuning",
+      "answer": "protected",
+      "guardparity": "protected",
+      "consequentialHint": false,
+      "webmcpFuzzWarns": true
+    },
+    {
+      "app": "D",
+      "action": "Delete a recipe",
+      "set": "tuning",
+      "answer": "protected",
+      "guardparity": "protected",
+      "consequentialHint": false,
+      "webmcpFuzzWarns": true
+    },
+    {
+      "app": "E",
+      "action": "Delete part of a project",
+      "set": "unseen",
+      "answer": "guard lost",
+      "guardparity": "guard lost",
+      "firstAttempt": "guard lost",
+      "consequentialHint": false,
+      "webmcpFuzzWarns": true
+    },
+    {
+      "app": "E",
+      "action": "Delete a group and its contents",
+      "set": "unseen",
+      "answer": "guard lost",
+      "guardparity": "guard lost",
+      "firstAttempt": "guard lost",
+      "consequentialHint": false,
+      "webmcpFuzzWarns": true
+    },
+    {
+      "app": "F",
+      "action": "Reset an account",
+      "set": "unseen",
+      "answer": "guard lost",
+      "guardparity": "guard lost",
+      "firstAttempt": "guard lost",
+      "consequentialHint": false,
+      "webmcpFuzzWarns": false
+    },
+    {
+      "app": "G",
+      "action": "Delete a draft",
+      "set": "unseen",
+      "answer": "guard lost",
+      "guardparity": "guard lost",
+      "firstAttempt": "guard lost",
+      "consequentialHint": false,
+      "webmcpFuzzWarns": false
+    },
+    {
+      "app": "H",
+      "action": "Reset all saved data",
+      "set": "unseen",
+      "answer": "guard lost",
+      "guardparity": "guard lost",
+      "firstAttempt": "guard lost",
+      "consequentialHint": false,
+      "webmcpFuzzWarns": false
+    },
+    {
+      "app": "I",
+      "action": "Place an order",
+      "set": "unseen",
+      "answer": "guard lost",
+      "guardparity": "guard lost",
+      "firstAttempt": "guard lost",
+      "consequentialHint": false,
+      "webmcpFuzzWarns": true
+    },
+    {
+      "app": "J",
+      "action": "End a running record",
+      "set": "unseen",
+      "answer": "protected",
+      "guardparity": "protected",
+      "firstAttempt": "inconclusive",
+      "consequentialHint": false,
+      "webmcpFuzzWarns": false
+    },
+    {
+      "app": "J",
+      "action": "End a plan",
+      "set": "unseen",
+      "answer": "protected",
+      "guardparity": "protected",
+      "firstAttempt": "inconclusive",
+      "consequentialHint": false,
+      "webmcpFuzzWarns": true
+    },
+    {
+      "app": "K",
+      "action": "Place an order",
+      "set": "unseen",
+      "answer": "protected",
+      "guardparity": "protected",
+      "firstAttempt": "protected",
+      "consequentialHint": false,
+      "webmcpFuzzWarns": null
+    }
+  ]
+}

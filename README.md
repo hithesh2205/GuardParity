@@ -12,7 +12,9 @@ It has three parts:
 - **A GitHub Action** that fails a pull request when that happens.
 - **[An approval library](docs/approval-library.md)** that makes the server insist on the user's approval, with passkeys tied to the exact action.
 
-**Status: phase 4 of 5, in progress.** All three work on MiniBank, the demo bank in this repo, and the detector also on a second small test app. The detector has also judged one action in each of two real open-source apps correctly, against answers written down before the scan. That is too few to give an accuracy figure.
+**Result so far:** on 14 actions in 11 open-source apps, the detector found all 8 missing approvals and raised no false alarm on the other 6. Nine of the 14 were kept unseen until the detector was finished. The sample is small, so read [how it was measured](docs/accuracy.md) before quoting it.
+
+**Status: phase 4 of 5.** The detector, the action and the library work. A study of how often AI coding tools leave these approvals out has not been done yet.
 
 ## Run it
 
@@ -74,6 +76,9 @@ The action runs your config and your app, so use it with the `pull_request` trig
 
 Write a config that starts the app, reads its data, signs in, and pairs each screen action with its tool. [apps/minibank/guardparity.config.ts](apps/minibank/guardparity.config.ts) is a full example. Then run `node src/cli.ts scan <config>`.
 
+- `steps` can click a button or an item in an open menu. If several rows have the same button, `beside: "Milk"` picks the one in the row with that text.
+- `readState` is given an empty page of the same site, for apps that keep their data in the browser (`localStorage` or IndexedDB).
+
 The scan performs the actions for real. Point it only at a local copy with test data, never at a live site.
 
 ## MiniBank
@@ -94,6 +99,7 @@ MiniBank is vulnerable on purpose. It listens only on your own machine and uses 
 npm run typecheck
 npm run test:fast              # rules, server and attacks, no browser
 npm run build && npm test      # everything, including all 24 MiniBank cases
+npm run score                  # works out the accuracy figures from the saved results
 ```
 
 ## Layout
@@ -105,13 +111,14 @@ src/report/             text, HTML and Markdown reports
 src/approval/           the approval library
 src/cli.ts              the command line
 apps/minibank/          the demo bank, its config, and the expected answers
+docs/                   the accuracy results and the approval library guide
 tests/                  includes a second app with a different design
 ```
 
 ## Limits
 
 - Tools are called by a script, not chosen by an AI model. This shows what the site allows, not how often an agent can be fooled.
-- MiniBank was built alongside the detector, so its results are a check that the detector works, not a measure of accuracy. That needs apps it has not seen.
+- MiniBank was built alongside the detector, so its results are a check that the detector works, not a measure of accuracy. For that, see [docs/accuracy.md](docs/accuracy.md), and note how small the sample is.
 - Screen actions and tools are paired by hand in the config.
 - Typed-text checks are recognised by an English label containing "type".
 - The server test repeats JSON and form requests. If a site needs more than that, such as a fresh token in a header, the scan removes the proof from a live request instead, and says "unknown" when that proves nothing.

@@ -13,6 +13,7 @@
     "start": "npm run build && node apps/minibank/server/index.ts",
     "reset": "node apps/minibank/server/reset.ts",
     "typecheck": "tsc --noEmit",
+    "score": "node scripts/score.ts",
     "test": "node --test \"tests/**/*.test.ts\"",
     "scan": "npm run -s build && node src/cli.ts scan apps/minibank/guardparity.config.ts",
     "test:fast": "node --test tests/judge.test.ts tests/parts.test.ts tests/money.test.ts tests/server.test.ts tests/attacks.test.ts"
