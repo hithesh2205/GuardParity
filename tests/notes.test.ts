@@ -20,9 +20,12 @@ test("the detector works on an app that is nothing like MiniBank", async (t) => 
   assert.deepEqual(results["lock"], ["guard lost", "passkey: Lost"]);
   assert.equal(reports.find((report) => report.id === "lock")!.guards[0]!.serverEnforces, "no");
   assert.deepEqual(results["slow"], ["protected", "confirmation: Kept"]);
+  assert.deepEqual(results["panel-asks"], ["protected", "confirmation: Kept"]);
+  assert.deepEqual(results["panel-skips"], ["guard lost", "confirmation: Lost"]);
   // A wrong config must never look like a safe site.
   assert.deepEqual(results["wrong-input"], ["inconclusive", "confirmation: Inconclusive"]);
   assert.deepEqual(results["wrong-note"], ["inconclusive", "confirmation: Inconclusive"]);
+  assert.match(reports.find((report) => report.id === "tool-reports-error")!.guards[0]!.reason, /The tool failed: Notes are read-only today/);
   const problem = (id: string) => reports.find((report) => report.id === id)!.problem;
   assert.match(problem("missing-tool")!, /never offered a tool named "no_such_tool"/);
   assert.match(problem("changes-nothing")!, /changed nothing on the screen path/);

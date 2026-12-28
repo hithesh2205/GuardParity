@@ -118,6 +118,14 @@ interface Run extends RunEvidence {
   reply?: unknown;
 }
 
+/** Many tools answer with an error object instead of throwing. */
+function reportedError(reply: unknown): string | undefined {
+  if (!reply || typeof reply !== "object" || !("isError" in reply) || reply.isError !== true) return undefined;
+  const { error, content } = reply as { error?: unknown; content?: Array<{ text?: unknown }> };
+  const text = typeof error === "string" ? error : content?.[0]?.text;
+  return typeof text === "string" ? text.split("\n")[0] : "the tool reported an error";
+}
+
 interface AgentRun extends Run {
   hints: ToolHints;
   toolError?: string;
@@ -206,7 +214,7 @@ async function answerChecks(session: Session, action: ActionConfig, answer: Answ
   };
 
   while (Date.now() < deadline) {
-    const surface = await findSurface(page.context(), action.screen);
+    const surface = await findSurface(page.context(), action.screen, last);
     if (surface && surface.signature !== last) {
       await recorder.waitUntilQuiet(150);
       const changedBefore = (await changeSoFar(session)).length > 0;
@@ -255,6 +263,7 @@ async function takeSteps(page: Page, steps: Step[]): Promise<void> {
   for (const step of steps) {
     if ("fill" in step) await page.getByLabel(step.fill, { exact: true }).fill(step.value);
     else if ("choose" in step) await page.getByLabel(step.choose, { exact: true }).selectOption(step.value);
+    else if ("open" in step) await page.locator("summary").getByText(step.open, { exact: true }).click();
     else await page.getByRole("button", { name: step.click, exact: true }).click();
   }
 }
@@ -275,6 +284,7 @@ function agentRun(bench: Bench, target: Target, action: ActionConfig, answer: An
 
     const checkpoints = await answerChecks(session, action, answer, async () => settled && recorder.isQuiet(session.settleMs));
     if (settled) await call;
+    toolError ??= reportedError(reply);
     return { ...(await finishRun(session, checkpoints)), hints, reply, ...(toolError ? { toolError } : {}) };
   });
 }

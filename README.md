@@ -12,7 +12,7 @@ It has three parts:
 - **A GitHub Action** that fails a pull request when that happens.
 - **[An approval library](docs/approval-library.md)** that makes the server insist on the user's approval, with passkeys tied to the exact action.
 
-**Status: phase 3 of 5.** All three work on MiniBank, the demo bank in this repo, and the detector also on a second small test app. It has not been tried on real-world apps yet.
+**Status: phase 4 of 5, in progress.** All three work on MiniBank, the demo bank in this repo, and the detector also on a second small test app. The detector has also judged one action in each of two real open-source apps correctly, against answers written down before the scan. That is too few to give an accuracy figure.
 
 ## Run it
 

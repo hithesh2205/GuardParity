@@ -24,6 +24,11 @@ export class Recorder {
       this.#open.add(request);
       this.#lastActivity = Date.now();
     });
+    // A read is over once it is answered. Live connections never finish, and neither do
+    // answers the page does not look at. Requests that can change something are always waited for.
+    context.on("response", (response) => {
+      if (SAFE_METHODS.has(response.request().method())) this.#close(response.request());
+    });
     context.on("requestfinished", (request) => void this.#finish(request));
     context.on("requestfailed", (request) => this.#close(request));
   }

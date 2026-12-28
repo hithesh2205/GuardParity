@@ -12,6 +12,7 @@ export interface RunningApp {
 export type Step =
   | { fill: string; value: string } // the field with this label
   | { choose: string; value: string } // the option in the dropdown with this label
+  | { open: string } // the collapsed section with this heading
   | { click: string }; // the button with this name
 
 export interface ActionConfig {

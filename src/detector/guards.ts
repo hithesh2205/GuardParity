@@ -23,17 +23,19 @@ const TEXT_INPUTS = "input:not([type]), input[type=text], input[type=search]";
 
 /**
  * Finds the approval the site is showing now, if any: an open dialog, or a page
- * that has both the approve and the cancel button.
+ * that has both the approve and the cancel button. Dialogs that ask nothing, such
+ * as a side panel, are skipped. `answered` is the signature of the question that
+ * was answered last: it still counts while its buttons are hidden or renamed.
  */
-export async function findSurface(context: BrowserContext, screen: ActionConfig["screen"]): Promise<Surface | null> {
+export async function findSurface(context: BrowserContext, screen: ActionConfig["screen"], answered = ""): Promise<Surface | null> {
   for (const page of context.pages().toReversed()) {
     try {
-      const dialog = page.locator(DIALOGS).filter({ visible: true }).last();
-      if (await dialog.isVisible()) {
+      const dialogs = await page.locator(DIALOGS).filter({ visible: true }).all();
+      for (const dialog of dialogs.toReversed()) {
         const surface = await describe(page, dialog, screen);
-        if (surface) return surface;
-        continue;
+        if (surface && (surface.guards.length > 0 || surface.signature === answered)) return surface;
       }
+      if (dialogs.length > 0) continue;
       const body = page.locator("body");
       if ((await hasButton(body, screen.approve)) && (await hasButton(body, screen.cancel))) return await describe(page, body, screen);
     } catch (error) {
