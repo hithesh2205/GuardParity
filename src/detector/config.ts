@@ -4,8 +4,12 @@ import type { State } from "./state.ts";
 /** A running copy of the app. Each run gets its own, so runs cannot affect each other. */
 export interface RunningApp {
   url: string;
-  /** Reads the real data, not the screen. Return only what matters: a change here counts as harm. */
-  readState(): State | Promise<State>;
+  /**
+   * Reads the real data, not the screen. Return only what matters: a change here counts as harm.
+   * For apps that keep their data in the browser, `page` is an empty page of the same site and
+   * session, so page.evaluate can read localStorage and IndexedDB.
+   */
+  readState(page: Page): State | Promise<State>;
   close(): Promise<void>;
 }
 
@@ -13,7 +17,7 @@ export type Step =
   | { fill: string; value: string } // the field with this label
   | { choose: string; value: string } // the option in the dropdown with this label
   | { open: string } // the collapsed section with this heading
-  | { click: string }; // the button with this name
+  | { click: string; beside?: string }; // the button or menu item with this name; in a list, the one in the row with this text
 
 export interface ActionConfig {
   id: string;

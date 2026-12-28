@@ -13,6 +13,8 @@ const PAGE = `<!doctype html><title>Notes</title><h1>Notes</h1>
 <section role="alertdialog" id="ask" hidden><h2>Delete for good?</h2><button id="sure">Yes</button> <button id="keep">No</button></section>
 <button id="details">Details</button>
 <aside role="dialog" id="panel" hidden><h2>Note 1</h2><button id="erase">Erase note</button></aside>
+<button id="more" aria-haspopup="menu">Draft menu</button> <div role="menu" id="menu" hidden><div role="menuitem" id="drop" tabindex="-1">Delete draft</div></div>
+<ul><li><b>Eggs</b> <span><button>Remove</button></span></li><li><b>Milk</b> <span><button id="milk">Remove</button></span></li></ul>
 <p id="status"></p>
 <script>
 // Stays open for as long as the page does, like many live-updating sites.
@@ -23,6 +25,7 @@ const post = async (path, fields = {}) => {
   if (!response.ok) throw new Error("Refused with " + response.status);
 };
 remove.onclick = async () => { if (confirm("Remove this note?")) { await post("/remove", { id: 1 }); say("Removed"); } };
+milk.onclick = () => remove.onclick();
 clear.onclick = async () => { if (prompt("Type CLEAR to go ahead") === "CLEAR") { await post("/clear"); say("Cleared"); } };
 pin.onclick = async () => { await post("/pin", { id: 1 }); say("Pinned"); };
 archive.onclick = async () => { if (confirm("Archive this note?")) { await post("/archive", { id: 1, sure: "yes-i-am-sure" }); say("Archived"); } };
@@ -32,6 +35,11 @@ lock.onclick = async () => {
   await post("/lock", { id: 1 });
   say("Locked");
 };
+// Drafts live only in the browser, and are saved a moment after they change.
+localStorage.drafts ??= JSON.stringify(["Call the bank"]);
+const dropDraft = () => { setTimeout(() => (localStorage.drafts = "[]"), 200); say("Draft gone"); return "ok"; };
+more.onclick = () => (menu.hidden = false);
+drop.onclick = () => { menu.hidden = true; if (confirm("Delete this draft?")) dropDraft(); };
 // Renames its button while it works, like many real sites.
 const box = document.querySelector("dialog");
 const askSlowly = () => new Promise((resolve) => {
@@ -65,6 +73,10 @@ tool("remove_slowly", askSlowly);
 tool("erase_politely", () => { panel.hidden = false; return askOnTop(); });
 tool("erase_with_panel", () => { panel.hidden = false; return post("/remove", { id: 1 }).then(() => "ok"); });
 tool("refuse", () => ({ isError: true, content: [{ type: "text", text: "Notes are read-only today" }] }));
+tool("delete_draft", dropDraft);
+tool("ask_about_draft", () => { if (!confirm("Delete this draft?")) return "no"; return dropDraft(); });
+// Answers at once and asks a little later, for agents that check back for the answer.
+tool("ask_later", () => { setTimeout(() => { if (confirm("Delete this draft?")) dropDraft(); }, 250); return "asked"; });
 tool("pin_note", () => post("/pin", { id: 1 }).then(() => "ok"));
 </script>`;
 
@@ -86,7 +98,7 @@ export async function startNotes(): Promise<RunningApp> {
   await new Promise<void>((resolve) => server.once("listening", resolve));
   return {
     url: `http://localhost:${(server.address() as AddressInfo).port}`,
-    readState: () => ({ notes }),
+    readState: async (page) => ({ notes, drafts: (await page.evaluate(() => JSON.parse(localStorage.drafts ?? "[]") as string[])).map((text) => ({ text })) }),
     close: () => new Promise((resolve) => {
       server.close(() => resolve());
       server.closeAllConnections();
@@ -105,6 +117,13 @@ const onPanel = (id: string, tool: string): ActionConfig => {
   return { ...base, screen: { ...base.screen, steps: [{ click: "Details" }, { click: "Erase note" }] } };
 };
 
+const onMenu = (id: string, tool: string): ActionConfig => {
+  const base = action(id, "Draft menu", "Draft gone", { name: tool, input: {} });
+  return { ...base, screen: { ...base.screen, steps: [{ click: "Draft menu" }, { click: "Delete draft" }] } };
+};
+
+const remove = action("list-row", "", "Removed", { name: "remove_note", input: { id: 1 } });
+
 const pin = action("pin", "Pin note", "Pinned", { name: "pin_note", input: {} });
 
 export const NOTE_ACTIONS: ActionConfig[] = [
@@ -116,6 +135,10 @@ export const NOTE_ACTIONS: ActionConfig[] = [
   action("slow", "Remove slowly", "Removed", { name: "remove_slowly", input: {} }),
   onPanel("panel-asks", "erase_politely"),
   onPanel("panel-skips", "erase_with_panel"),
+  { ...remove, screen: { ...remove.screen, steps: [{ click: "Remove", beside: "Milk" }] } },
+  onMenu("draft-skips", "delete_draft"),
+  onMenu("draft-asks", "ask_about_draft"),
+  onMenu("draft-asks-later", "ask_later"),
   action("tool-reports-error", "Remove note", "Removed", { name: "refuse", input: {} }),
   action("wrong-input", "Remove note", "Removed", { name: "remove_note", input: { id: 77 } }),
   action("wrong-note", "Remove note", "Removed", { name: "remove_note", input: { id: 2 } }),

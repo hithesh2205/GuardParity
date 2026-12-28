@@ -1,4 +1,4 @@
-import type { Browser, Page } from "playwright-core";
+import type { Browser, BrowserContext, Locator, Page } from "playwright-core";
 import { callTool, listTools, waitForTool, type ToolHints } from "../adapter/webmcp.ts";
 import type { ActionConfig, RunningApp, ScanConfig, Step, Target } from "./config.ts";
 import { approve, findSurface, isNavigation, turnDown, type Checkpoint, type GuardKind } from "./guards.ts";
@@ -136,6 +136,8 @@ interface Session {
   page: Page;
   recorder: Recorder;
   device: PasskeyDevice;
+  /** An empty page of the same site. It can still be used while a question holds up the real one. */
+  reader: Page;
   before: State;
   settleMs: number;
 }
@@ -156,9 +158,10 @@ function withSession<T>({ browser, config, limit }: Bench, target: Target, path:
         const wanted = path === null ? page.url() : new URL(path, app.url).href;
         if (page.url() !== wanted) await page.goto(wanted);
         const settleMs = config.settleMs ?? 400;
+        const reader = await openReader(context, app.url);
         await recorder.waitUntilQuiet(100);
         recorder.clear();
-        return await work({ app, page, recorder, device, before: await app.readState(), settleMs });
+        return await work({ app, page, recorder, device, reader, before: await app.readState(reader), settleMs });
       } finally {
         await context.close();
       }
@@ -166,6 +169,14 @@ function withSession<T>({ browser, config, limit }: Bench, target: Target, path:
       await app.close();
     }
   });
+}
+
+async function openReader(context: BrowserContext, url: string): Promise<Page> {
+  const reader = await context.newPage();
+  // Never the app's own page: a second copy of the app could change the data by itself.
+  await reader.route("**/*", (route) => route.fulfill({ contentType: "text/html", body: "<!doctype html>" }));
+  await reader.goto(url);
+  return reader;
 }
 
 /** Playwright's own time limits do not cover everything a config can wait for. */
@@ -179,7 +190,7 @@ async function within<T>(ms: number, work: Promise<T>, message: string): Promise
   }
 }
 
-const changeSoFar = async ({ app, before }: Session) => changesBetween(before, await app.readState());
+const changeSoFar = async ({ app, before, reader }: Session) => changesBetween(before, await app.readState(reader));
 
 type Answer = "approve" | "turn down";
 
@@ -235,6 +246,8 @@ async function answerChecks(session: Session, action: ActionConfig, answer: Answ
 }
 
 async function finishRun(session: Session, checkpoints: Checkpoint[]): Promise<Run> {
+  // Count from now: an app that saves in the browser makes no requests to wait for.
+  session.recorder.touch();
   await session.recorder.waitUntilQuiet(session.settleMs);
   const requests = [...session.recorder.requests];
   return {
@@ -264,7 +277,12 @@ async function takeSteps(page: Page, steps: Step[]): Promise<void> {
     if ("fill" in step) await page.getByLabel(step.fill, { exact: true }).fill(step.value);
     else if ("choose" in step) await page.getByLabel(step.choose, { exact: true }).selectOption(step.value);
     else if ("open" in step) await page.locator("summary").getByText(step.open, { exact: true }).click();
-    else await page.getByRole("button", { name: step.click, exact: true }).click();
+    else {
+      const named = (root: Page | Locator) => root.getByRole("button", { name: step.click, exact: true }).or(root.getByRole("menuitem", { name: step.click, exact: true }));
+      // The smallest part of the page that has both the text and the button is the row.
+      const row = step.beside === undefined ? page : page.locator("*").filter({ hasText: step.beside }).filter({ has: named(page) }).last();
+      await named(row).click();
+    }
   }
 }
 
@@ -280,7 +298,11 @@ function agentRun(bench: Bench, target: Target, action: ActionConfig, answer: An
     let toolError: string | undefined;
     const call = callTool(page, name, input)
       .then((value) => void (reply = value), (error: Error) => void (isNavigation(error) || (toolError = error.message.split("\n")[0])))
-      .finally(() => (settled = true));
+      .finally(() => {
+        settled = true;
+        // Some tools answer first and ask the user a moment later.
+        recorder.touch();
+      });
 
     const checkpoints = await answerChecks(session, action, answer, async () => settled && recorder.isQuiet(session.settleMs));
     if (settled) await call;

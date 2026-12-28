@@ -22,6 +22,10 @@ test("the detector works on an app that is nothing like MiniBank", async (t) => 
   assert.deepEqual(results["slow"], ["protected", "confirmation: Kept"]);
   assert.deepEqual(results["panel-asks"], ["protected", "confirmation: Kept"]);
   assert.deepEqual(results["panel-skips"], ["guard lost", "confirmation: Lost"]);
+  assert.deepEqual(results["list-row"], ["guard lost", "confirmation: Lost"]);
+  assert.deepEqual(results["draft-skips"], ["guard lost", "confirmation: Lost"]);
+  assert.deepEqual(results["draft-asks"], ["protected", "confirmation: Kept"]);
+  assert.deepEqual(results["draft-asks-later"], ["protected", "confirmation: Kept"]);
   // A wrong config must never look like a safe site.
   assert.deepEqual(results["wrong-input"], ["inconclusive", "confirmation: Inconclusive"]);
   assert.deepEqual(results["wrong-note"], ["inconclusive", "confirmation: Inconclusive"]);
