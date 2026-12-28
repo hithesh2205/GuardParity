@@ -1,26 +1,13 @@
 import type { DatabaseSync } from "node:sqlite";
-import { randomUUID } from "node:crypto";
+import { ApprovalError } from "../../../src/approval/index.ts";
 import { CLOSING_PHRASE, PROOF, type ActionFacts, type ActionInput, type TransferInput } from "../actions.ts";
 import { inTransaction, passwordMatches } from "./db.ts";
 
 export const MAX_TRANSFER_PAISE = 2_00_000_00;
-export const REQUEST_LIFETIME_MS = 5 * 60 * 1000;
+const MAX_WRONG_PASSWORDS = 10;
+const WRONG_PASSWORD_WINDOW_MS = 15 * 60 * 1000;
 
-/** An error whose message is safe and useful to show to the person using the bank. */
-export class BankError extends Error {
-  readonly status: number;
-  readonly code: string;
-  constructor(status: number, code: string, message: string) {
-    super(message);
-    this.status = status;
-    this.code = code;
-  }
-}
-
-export interface Session {
-  id: string;
-  userId: number;
-}
+export class BankError extends ApprovalError {}
 
 export function parseAction(kind: unknown, body: unknown): ActionInput {
   const fields = (body ?? {}) as Record<string, unknown>;
@@ -51,12 +38,28 @@ function parseTransfer({ accountId, payeeId, amountPaise }: Record<string, unkno
 
 // ---- Proof that the user approved ------------------------------------------
 
+/** Checks a password, and stops checking for a while after too many wrong ones. */
+export function passwordIsRight(db: DatabaseSync, userId: number, password: string, hash: string): boolean {
+  const now = Date.now();
+  const { failures } = db.prepare("SELECT COUNT(*) AS failures FROM password_failures WHERE user_id = ? AND at > ?")
+    .get(userId, now - WRONG_PASSWORD_WINDOW_MS) as { failures: number };
+  if (failures >= MAX_WRONG_PASSWORDS) {
+    throw new BankError(429, "too_many_tries", "Too many wrong passwords. Wait 15 minutes, then try again.");
+  }
+  if (passwordMatches(password, hash)) {
+    db.prepare("DELETE FROM password_failures WHERE user_id = ?").run(userId);
+    return true;
+  }
+  db.prepare("INSERT INTO password_failures (user_id, at) VALUES (?, ?)").run(userId, now);
+  return false;
+}
+
 export function requirePassword(db: DatabaseSync, userId: number, password: unknown): void {
   const user = db.prepare("SELECT password_hash FROM users WHERE id = ?").get(userId) as { password_hash: string };
   if (typeof password !== "string" || password === "") {
     throw new BankError(403, "password_required", "Enter your password to approve this.");
   }
-  if (!passwordMatches(password, user.password_hash)) {
+  if (!passwordIsRight(db, userId, password, user.password_hash)) {
     throw new BankError(403, "wrong_password", "That password is not right. Nothing was changed.");
   }
 }
@@ -121,51 +124,4 @@ function perform(db: DatabaseSync, userId: number, input: ActionInput, now: numb
 
 export function performNow(db: DatabaseSync, userId: number, input: ActionInput): ActionFacts {
   return inTransaction(db, () => perform(db, userId, input, Date.now()));
-}
-
-// ---- Actions that wait for approval ----------------------------------------
-
-export interface PendingAction {
-  id: string;
-  facts: ActionFacts;
-}
-
-export function requestAction(db: DatabaseSync, session: Session, input: ActionInput, now = Date.now()): PendingAction {
-  const facts = describeAction(db, session.userId, input);
-  const id = randomUUID();
-  db.prepare("INSERT INTO requests (id, session_id, user_id, input, status, expires_at) VALUES (?, ?, ?, ?, 'pending', ?)").run(
-    id, session.id, session.userId, JSON.stringify(input), now + REQUEST_LIFETIME_MS,
-  );
-  return { id, facts };
-}
-
-function findPending(db: DatabaseSync, session: Session, id: string, now: number): ActionInput {
-  const row = db.prepare("SELECT input, status, expires_at FROM requests WHERE id = ? AND session_id = ?").get(id, session.id) as
-    | { input: string; status: string; expires_at: number }
-    | undefined;
-  if (!row) throw new BankError(404, "no_request", "There is nothing with that number waiting for you.");
-  if (row.status !== "pending") throw new BankError(409, "already_settled", "This was already settled.");
-  if (row.expires_at <= now) throw new BankError(410, "expired", "This waited too long. Start it again.");
-  return JSON.parse(row.input) as ActionInput;
-}
-
-export function readRequest(db: DatabaseSync, session: Session, id: string): PendingAction {
-  return { id, facts: describeAction(db, session.userId, findPending(db, session, id, Date.now())) };
-}
-
-/** Runs exactly what was stored. The caller can add proof, but cannot change the action. */
-export function approveRequest(db: DatabaseSync, session: Session, id: string, proof: unknown, now = Date.now()): ActionFacts {
-  return inTransaction(db, () => {
-    const input = findPending(db, session, id, now);
-    requireProof(db, session.userId, input.kind, proof);
-    db.prepare("UPDATE requests SET status = 'done' WHERE id = ?").run(id);
-    return perform(db, session.userId, input, now);
-  });
-}
-
-export function declineRequest(db: DatabaseSync, session: Session, id: string, now = Date.now()): void {
-  inTransaction(db, () => {
-    findPending(db, session, id, now);
-    db.prepare("UPDATE requests SET status = 'declined' WHERE id = ?").run(id);
-  });
 }

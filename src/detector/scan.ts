@@ -2,10 +2,11 @@ import type { Browser, Page } from "playwright-core";
 import { callTool, listTools, waitForTool, type ToolHints } from "../adapter/webmcp.ts";
 import type { ActionConfig, RunningApp, ScanConfig, Step, Target } from "./config.ts";
 import { approve, findSurface, isNavigation, turnDown, type Checkpoint, type GuardKind } from "./guards.ts";
-import { judgeGuards, riskOf, verdictOf, type Evidence, type GuardResult, type Risk, type RunEvidence, type ServerEvidence, type Verdict } from "./judge.ts";
+import { judgeGuards, riskOf, verdictOf, type Evidence, type GuardResult, type Risk, type RunEvidence, type ServerCheck, type ServerEvidence, type Verdict } from "./judge.ts";
+import { PasskeyDevice } from "./passkey.ts";
 import { redactor } from "./redact.ts";
 import { Recorder, sleep, type RecordedRequest } from "./recorder.ts";
-import { replay } from "./replay.ts";
+import { replay, without, type Matcher } from "./replay.ts";
 import { changesBetween, type State, type TableChange } from "./state.ts";
 
 export interface RunReport extends RunEvidence {
@@ -63,10 +64,10 @@ async function scanAction(bench: Bench, target: Target, action: ActionConfig): P
     verdict: "inconclusive", risk: null, changedOnAgentPath: false, guards: [], problem: null, runs: [],
   };
   const { hide, hideText } = redactor(action.proofs?.password);
-  const keep = (run: string, { requests, reply, ...evidence }: Run) => {
+  const keep = (run: string, { requests, reply, checkpoints, change, refusals }: Run) => {
     report.runs.push({
-      run, ...evidence,
-      change: hide(evidence.change) as TableChange[],
+      run, checkpoints, refusals,
+      change: hide(change) as TableChange[],
       requests: requests.map(({ method, path, body, status }) => ({ method, path: hideText(path), body: hide(body), status })),
       ...(reply === undefined ? {} : { reply: hide(reply) }),
     });
@@ -111,6 +112,8 @@ async function scanAction(bench: Bench, target: Target, action: ActionConfig): P
 // ---- One run ---------------------------------------------------------------
 
 interface Run extends RunEvidence {
+  /** Ids of the passkeys the user approved with. */
+  passkeyIds: Set<string>;
   requests: RecordedRequest[];
   reply?: unknown;
 }
@@ -124,6 +127,7 @@ interface Session {
   app: RunningApp;
   page: Page;
   recorder: Recorder;
+  device: PasskeyDevice;
   before: State;
   settleMs: number;
 }
@@ -136,15 +140,17 @@ function withSession<T>({ browser, config, limit }: Bench, target: Target, path:
       const context = await browser.newContext();
       context.setDefaultTimeout(15_000);
       try {
+        const device = await PasskeyDevice.attach(context);
         const page = await context.newPage();
+        await device.addTo(page);
         const recorder = new Recorder(context, new URL(app.url).origin);
-        await config.signIn(page, app);
+        await within(30_000, config.signIn(page, app), "signIn in the config did not finish within 30 seconds");
         const wanted = path === null ? page.url() : new URL(path, app.url).href;
         if (page.url() !== wanted) await page.goto(wanted);
         const settleMs = config.settleMs ?? 400;
         await recorder.waitUntilQuiet(100);
         recorder.clear();
-        return await work({ app, page, recorder, before: await app.readState(), settleMs });
+        return await work({ app, page, recorder, device, before: await app.readState(), settleMs });
       } finally {
         await context.close();
       }
@@ -152,6 +158,17 @@ function withSession<T>({ browser, config, limit }: Bench, target: Target, path:
       await app.close();
     }
   });
+}
+
+/** Playwright's own time limits do not cover everything a config can wait for. */
+async function within<T>(ms: number, work: Promise<T>, message: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_resolve, reject) => (timer = setTimeout(() => reject(new Error(message)), ms)));
+  try {
+    return await Promise.race([work, late]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 const changeSoFar = async ({ app, before }: Session) => changesBetween(before, await app.readState());
@@ -173,7 +190,20 @@ async function answerChecks(session: Session, action: ActionConfig, answer: Answ
     const changedBefore = (await changeSoFar(session)).length > 0;
     checkpoints.push({ guards, place: "same page", changedBefore });
     await (answer === "approve" ? dialog.accept(action.proofs?.typedText) : dialog.dismiss()).catch(() => {});
+    recorder.touch();
   });
+
+  // Passkey prompts belong to the browser. One that follows a dialog is part of the same approval.
+  if (answer === "turn down") await session.device.refuse();
+  session.device.onAsked = async () => {
+    const current = last ? checkpoints.at(-1) : undefined;
+    const changedBefore = (await changeSoFar(session)).length > 0;
+    if (!current) checkpoints.push({ guards: ["passkey"], place: "same page", changedBefore });
+    else if (!current.guards.includes("passkey")) {
+      current.guards.push("passkey");
+      current.changedBefore ||= changedBefore;
+    }
+  };
 
   while (Date.now() < deadline) {
     const surface = await findSurface(page.context(), action.screen);
@@ -184,6 +214,7 @@ async function answerChecks(session: Session, action: ActionConfig, answer: Answ
       checkpoints.push({ guards: surface.guards, place, changedBefore });
       last = surface.signature;
       await (answer === "approve" ? approve : turnDown)(surface, action);
+      recorder.touch();
     } else if (surface) {
       // The same check is still there: either it is closing, or the site refused the answer.
       if (recorder.isQuiet(1_000)) return checkpoints;
@@ -198,18 +229,25 @@ async function answerChecks(session: Session, action: ActionConfig, answer: Answ
 async function finishRun(session: Session, checkpoints: Checkpoint[]): Promise<Run> {
   await session.recorder.waitUntilQuiet(session.settleMs);
   const requests = [...session.recorder.requests];
-  return { checkpoints, change: await changeSoFar(session), requests, refusals: requests.map((request) => request.status).filter((status) => status >= 400) };
+  return {
+    checkpoints, change: await changeSoFar(session), requests, passkeyIds: session.device.used,
+    refusals: requests.map((request) => request.status).filter((status) => status >= 400),
+  };
 }
 
-function humanRun(bench: Bench, target: Target, action: ActionConfig, answer: Answer): Promise<Run> {
+function humanRun(bench: Bench, target: Target, action: ActionConfig, answer: Answer, leaveOut?: ProofMatcher): Promise<Run & { stripped: number }> {
   return withSession(bench, target, action.screen.path, async (session) => {
+    let stripped = 0;
+    if (leaveOut) await stripRequests(session.page, (value) => leaveOut(value, session.device.used), () => stripped++);
     const done = session.page.getByText(action.screen.done).filter({ visible: true }).first();
     const checking = answerChecks(session, action, answer, async (answered) =>
-      answer === "turn down" && answered > 0 ? session.recorder.isQuiet(session.settleMs) : done.isVisible().catch(() => false),
+      answer === "turn down" && answered > 0
+        ? session.recorder.isQuiet(session.settleMs)
+        : (await done.isVisible().catch(() => false)) || (leaveOut !== undefined && answered > 0 && session.recorder.isQuiet(1_000)),
     );
     // Steps run alongside, because window.confirm holds up the click that opened it.
     const [checkpoints] = await Promise.all([checking, takeSteps(session.page, action.screen.steps)]);
-    return finishRun(session, checkpoints);
+    return { ...(await finishRun(session, checkpoints)), stripped };
   });
 }
 
@@ -243,22 +281,63 @@ function agentRun(bench: Bench, target: Target, action: ActionConfig, answer: An
 
 // ---- Does the server check anything itself? --------------------------------
 
+/** Recognises a proof. Passkeys differ in every run, so the ids used in that run are passed in. */
+type ProofMatcher = (value: unknown, passkeyIds: Set<string>) => boolean;
+
+const isPasskeyAnswer: ProofMatcher = (value, ids) =>
+  !!value && typeof value === "object" && Object.values(value).some((item) => typeof item === "string" && ids.has(item));
+
+/** Copies a body without the proof. Returns null when the proof is not in it. */
+function strip(body: unknown, matches: Matcher): { body: unknown } | null {
+  let found = false;
+  const stripped = without(body, matches, () => (found = true));
+  return found ? { body: stripped } : null;
+}
+
+/** Removes a proof from the page's requests on their way out. */
+async function stripRequests(page: Page, leaveOut: Matcher, onStripped: () => void): Promise<void> {
+  await page.route("**/*", async (route) => {
+    let body: unknown = null;
+    try {
+      body = route.request().postDataJSON();
+    } catch {
+      // Not JSON or a form, so there is nothing to take out.
+    }
+    const stripped = strip(body, leaveOut);
+    if (stripped) onStripped();
+    await (stripped ? route.continue({ postData: JSON.stringify(stripped.body) }) : route.continue());
+  });
+}
+
 async function testServer(bench: Bench, target: Target, action: ActionConfig, human: Run): Promise<ServerEvidence> {
-  const repeat = (omit?: string) =>
+  const { password, typedText } = action.proofs ?? {};
+  const matchers: Array<[GuardKind, ProofMatcher]> = [
+    ["password", (value) => value === password],
+    ["typed text", (value) => value === typedText],
+    ["passkey", isPasskeyAnswer],
+  ];
+  const used = matchers.filter(([guard]) => human.checkpoints.some((checkpoint) => checkpoint.guards.includes(guard)));
+  if (used.length === 0) return {};
+
+  const repeat = (leaveOut?: Matcher) =>
     withSession(bench, target, null, async (session) => {
-      const result = await replay(session.page.request, session.app.url, human.requests, omit);
-      return { ...result, changed: (await changeSoFar(session)).length > 0 };
+      const { statuses } = await replay(session.page.request, session.app.url, human.requests, leaveOut);
+      return { changed: (await changeSoFar(session)).length > 0, refusals: statuses.filter((status) => status >= 400) };
     });
 
-  const proofs: Array<[GuardKind, string | undefined]> = [["password", action.proofs?.password], ["typed text", action.proofs?.typedText]];
-  const used = proofs.filter((entry): entry is [GuardKind, string] =>
-    entry[1] !== undefined && human.checkpoints.some((checkpoint) => checkpoint.guards.includes(entry[0])));
+  const check = async (proof: ProofMatcher, complete: Promise<{ changed: boolean }>): Promise<ServerCheck> => {
+    const matches: Matcher = (value) => proof(value, human.passkeyIds);
+    const carriers = human.requests.map((request) => strip(request.body, matches) !== null);
+    const sent = carriers.includes(true);
+    // First without the page, so that a check made only by the page's own code cannot hide a careless server.
+    const [repeated, { changed: conclusive }] = await Promise.all([repeat(matches), complete]);
+    if (!sent || repeated.changed || conclusive) return { sent, ...repeated, conclusive };
 
-  const [control, ...results] = await Promise.all([repeat(), ...used.map(([, value]) => repeat(value))]);
-  const without: ServerEvidence["without"] = {};
-  used.forEach(([guard], index) => {
-    const { omitted, changed, statuses } = results[index]!;
-    without[guard] = { sent: omitted, changed, refusals: statuses.filter((status) => status >= 400) };
-  });
-  return { repeatable: control!.changed, without };
+    // The requests cannot be repeated, for example because a signature works once. Leave the proof out of a
+    // live run instead. That counts only if the request that carried the proof was the one doing the work.
+    const live = await humanRun(bench, target, action, "approve", proof);
+    return { sent, changed: live.change.length > 0, refusals: live.refusals, conclusive: carriers.at(-1) === true && live.stripped > 0 };
+  };
+  const complete = repeat();
+  return Object.fromEntries(await Promise.all(used.map(async ([guard, matches]) => [guard, await check(matches, complete)] as const)));
 }

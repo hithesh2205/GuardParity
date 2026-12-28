@@ -3,20 +3,32 @@ import { createHash, randomBytes } from "node:crypto";
 import path from "node:path";
 import express, { type NextFunction, type Request, type Response } from "express";
 import { waitsForApproval, type Variant } from "../variants.ts";
-import { passwordMatches } from "./db.ts";
+import { approvalRoutes, ApprovalError, type ApprovalEvent } from "../../../src/approval/index.ts";
+import { protect } from "./approvals.ts";
 import {
-  approveRequest, BankError, declineRequest, parseAction, performNow, readRequest, requestAction, requirePassword, requireProof,
-  type Session,
+  BankError, parseAction, passwordIsRight, performNow, requirePassword, requireProof,
 } from "./bank.ts";
 
 const COOKIE = "minibank_session";
 const SESSION_MS = 60 * 60 * 1000;
 const CLIENT_DIR = path.resolve(import.meta.dirname, "../../../dist/minibank");
 
+interface Session {
+  id: string;
+  userId: number;
+}
+
+export interface AppOptions {
+  /** Where users open the bank, such as http://localhost:4180. Passkeys are tied to it. */
+  origin: () => string;
+  onEvent?: (event: ApprovalEvent) => void;
+}
+
 const hashToken = (token: string) => createHash("sha256").update(token).digest("hex");
 
-export function createApp(db: DatabaseSync, variant: Variant) {
+export function createApp(db: DatabaseSync, variant: Variant, options: AppOptions) {
   const app = express();
+  const { approvals, passkeys } = protect(db, variant, options);
   app.disable("x-powered-by");
   app.use((_req, res, next) => {
     res.set({
@@ -25,6 +37,13 @@ export function createApp(db: DatabaseSync, variant: Variant) {
       "Referrer-Policy": "no-referrer",
     });
     next();
+  });
+  // Only answer to our own name. This sends 127.0.0.1 to localhost, where passkeys
+  // work, and stops other names that point at this machine.
+  app.use((req, res, next) => {
+    if (req.get("host") === new URL(options.origin()).host) return next();
+    if (req.method === "GET" && !req.path.startsWith("/api/")) return res.redirect(options.origin());
+    throw new BankError(421, "wrong_host", `Open the bank at ${options.origin()}.`);
   });
   app.use(express.static(CLIENT_DIR));
   app.get("/approve/:id", (_req, res) => res.sendFile(path.join(CLIENT_DIR, "index.html")));
@@ -39,7 +58,7 @@ export function createApp(db: DatabaseSync, variant: Variant) {
   // for is still there, because the tool call comes from the bank's own page.
   api.use((req, _res, next) => {
     const origin = req.get("origin");
-    if (origin && URL.parse(origin)?.host !== req.get("host")) {
+    if (origin && origin !== options.origin()) {
       throw new BankError(403, "foreign_origin", "This request came from another site.");
     }
     next();
@@ -56,7 +75,7 @@ export function createApp(db: DatabaseSync, variant: Variant) {
             | { id: number; password_hash: string }
             | undefined)
         : undefined;
-    if (!user || typeof password !== "string" || !passwordMatches(password, user.password_hash)) {
+    if (!user || typeof password !== "string" || !passwordIsRight(db, user.id, password, user.password_hash)) {
       throw new BankError(401, "bad_login", "That username and password do not match.");
     }
     const token = randomBytes(32).toString("base64url");
@@ -86,10 +105,11 @@ export function createApp(db: DatabaseSync, variant: Variant) {
     res.status(204).end();
   });
 
-  api.get("/overview", (_req, res) => {
+  api.get("/overview", async (_req, res) => {
     const { userId } = sessionOf(res);
     res.json({
       ...db.prepare("SELECT name, email FROM users WHERE id = ?").get(userId),
+      passkey: variant === "passkey" ? ((await passkeys.hasPasskey(userId)) ? "ready" : "missing") : "not used",
       accounts: db.prepare("SELECT id, name, number, balance_paise AS balancePaise FROM accounts WHERE user_id = ? ORDER BY id").all(userId),
       payees: db.prepare("SELECT id, name, bank, number FROM payees WHERE user_id = ? ORDER BY name").all(userId),
     });
@@ -107,17 +127,19 @@ export function createApp(db: DatabaseSync, variant: Variant) {
   });
 
   if (waitsForApproval(variant)) {
-    api.post("/requests", (req, res) => {
-      res.status(201).json(requestAction(db, sessionOf(res), parseAction(req.body?.kind, req.body)));
-    });
-    api.get("/requests/:id", (req, res) => void res.json(readRequest(db, sessionOf(res), req.params.id)));
-    api.post("/requests/:id/approve", (req, res) => {
-      res.json(approveRequest(db, sessionOf(res), req.params.id, req.body));
-    });
-    api.post("/requests/:id/decline", (req, res) => {
-      declineRequest(db, sessionOf(res), req.params.id);
-      res.status(204).end();
-    });
+    api.use("/requests", approvalRoutes(approvals, sessionOf));
+    if (variant === "passkey") {
+      api.post("/passkey/start", async (req, res) => {
+        const session = sessionOf(res);
+        requirePassword(db, session.userId, req.body?.password);
+        const { username } = db.prepare("SELECT username FROM users WHERE id = ?").get(session.userId) as { username: string };
+        res.json(await passkeys.startSetup(session, username));
+      });
+      api.post("/passkey/finish", async (req, res) => {
+        await passkeys.finishSetup(sessionOf(res), req.body);
+        res.status(201).json({ ok: true });
+      });
+    }
   } else {
     api.post("/password-check", (req, res) => {
       requirePassword(db, sessionOf(res).userId, req.body?.password);
@@ -139,7 +161,7 @@ export function createApp(db: DatabaseSync, variant: Variant) {
   app.use("/api", api);
 
   app.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => {
-    if (error instanceof BankError) {
+    if (error instanceof ApprovalError) {
       res.status(error.status).json({ code: error.code, message: error.message });
       return;
     }

@@ -1,3 +1,4 @@
+import { startRegistration } from "@simplewebauthn/browser";
 import { registerTools } from "../../../src/adapter/webmcp.ts";
 import type { ActionInput } from "../actions.ts";
 import type { Variant } from "../variants.ts";
@@ -76,9 +77,10 @@ function showSignIn(message = ""): void {
 
 async function showApproval(id: string): Promise<void> {
   pageTools?.abort();
-  const { facts } = await api.readRequest(id);
+  const request = await api.readRequest(id);
+  const { facts } = request;
   const { form, focus } = approvalForm(
-    { facts, askedByAgent: true, approve: (proof) => api.approve(id, proof), cancel: () => api.decline(id) },
+    { facts, askedByAgent: true, request, approve: (proof) => api.approve(id, proof), cancel: () => api.decline(id) },
     (approved) => {
       history.replaceState(null, "", "/");
       if (approved && facts.kind === "close") return showSignIn("Your passbook is closed.");
@@ -161,6 +163,7 @@ function showSettings(overview: Overview, message = ""): void {
       h("h1", {}, "Settings"),
       status,
       h("section", {}, h("h2", {}, "Email"), h("div", {}, h("p", {}, "Statements and sign-in help go to this address."), emailForm)),
+      overview.passkey !== "not used" && passkeySection(overview, reload),
       h("section", {}, h("h2", {}, "Close passbook"),
         h("div", {}, h("p", {}, "Deletes your accounts, payees and every entry. The bank keeps no copy."), closeButton))),
     footer(),
@@ -247,6 +250,34 @@ function showPassbook(overview: Overview): void {
   void loadEntries();
 
   offerTools(() => void refresh());
+}
+
+function passkeySection(overview: Overview, reload: (text: string) => Promise<void>): HTMLElement {
+  const section = (...content: Array<HTMLElement>) => h("section", {}, h("h2", {}, "Passkey"), h("div", {}, ...content));
+  if (overview.passkey === "ready") {
+    return section(h("p", {}, "Your passkey is set up. Every transfer and change here needs it."));
+  }
+  const password = h("input", { id: "passkey-password", name: "password", type: "password", autocomplete: "current-password" });
+  const passwordField = field("Your password", password);
+  const button = h("button", { type: "submit", class: "button" }, "Set up passkey");
+  const form = h("form", { novalidate: true }, passwordField.root, button);
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    void whileBusy(button, "Waiting for your device", async () => {
+      try {
+        const optionsJSON = await api.startPasskey(password.value);
+        const passkey = await startRegistration({ optionsJSON }).catch(() => {
+          throw new Error("Your device did not set up a passkey. Try again.");
+        });
+        await api.finishPasskey(passkey);
+        await reload("Your passkey is ready.");
+      } catch (error) {
+        passwordField.setError((error as Error).message);
+        password.select();
+      }
+    });
+  });
+  return section(h("p", {}, "This bank approves transfers and changes with your fingerprint, face or PIN. Set that up first."), form);
 }
 
 function transferForm(getOverview: () => Overview, status: HTMLElement, onSent: () => Promise<void>) {

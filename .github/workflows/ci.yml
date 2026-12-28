@@ -1,0 +1,85 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run test:fast
+      - run: npm run setup:chrome
+      - run: npm run build
+      - run: node --test tests/approval.test.ts tests/notes.test.ts tests/minibank-scan.test.ts
+
+  # The builds of MiniBank that are meant to be safe. A pull request that loses a check fails here.
+  guards:
+    name: No approval is lost
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - uses: ./
+        with:
+          config: apps/minibank/guardparity.config.ts
+          targets: |
+            server-enforced
+            guarded
+            approval-page
+            passkey
+
+  # Checks the alarm itself: the action has to fail on a build that is broken on purpose.
+  alarm:
+    name: The action catches a lost approval
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - id: scan
+        uses: ./
+        continue-on-error: true
+        with:
+          config: apps/minibank/guardparity.config.ts
+          targets: unguarded
+          actions: transfer
+          report-name: broken-on-purpose
+      - name: Check that it failed for the right reason
+        env:
+          OUTCOME: ${{ steps.scan.outcome }}
+          FOLDER: ${{ steps.scan.outputs.report-folder }}
+        run: |
+          test "$OUTCOME" = failure
+          node -e '
+            const { actions } = JSON.parse(require("fs").readFileSync(process.env.FOLDER + "/report.json", "utf8"));
+            if (actions.length !== 1 || actions[0].verdict !== "guard lost") throw new Error(JSON.stringify(actions));
+          '

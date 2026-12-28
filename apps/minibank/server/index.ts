@@ -10,9 +10,14 @@ const port = Number(process.env.PORT ?? 4180);
 
 mkdirSync(path.dirname(DATABASE_PATH), { recursive: true });
 // Local only: MiniBank is vulnerable on purpose and must not be reachable from the network.
-createApp(openDatabase(DATABASE_PATH), variant).listen(port, "127.0.0.1", (error) => {
+const origin = `http://localhost:${port}`;
+const app = createApp(openDatabase(DATABASE_PATH), variant, {
+  origin: () => origin,
+  onEvent: (event) => console.log(JSON.stringify({ at: new Date().toISOString(), ...event })),
+});
+app.listen(port, "127.0.0.1", (error) => {
   if (error) throw error;
-  console.log(`MiniBank (${variant}) is at http://127.0.0.1:${port}`);
+  console.log(`MiniBank (${variant}) is at ${origin}`);
   console.log(VARIANT_NOTES[variant]);
   console.log(`Sign in as ${DEMO_USER.username} with ${DEMO_USER.password}`);
 });

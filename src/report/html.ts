@@ -20,7 +20,7 @@ export async function htmlReport(info: ReportInfo, reports: ActionReport[]): Pro
   const [display, body] = await Promise.all([font("besley/files/besley-latin-wght-normal.woff2"), font("public-sans/files/public-sans-latin-wght-normal.woff2")]);
   const when = new Intl.DateTimeFormat("en-IN", { dateStyle: "long", timeStyle: "short" }).format(new Date(info.ranAt));
   const targets = [...new Set(reports.map((report) => report.target))];
-  const kinds = (["confirmation", "password", "typed text"] as const).filter((kind) => reports.some((r) => r.guards.some((g) => g.guard === kind)));
+  const kinds = (["confirmation", "password", "typed text", "passkey"] as const).filter((kind) => reports.some((r) => r.guards.some((g) => g.guard === kind)));
 
   return `<!doctype html>
 <html lang="en">
@@ -30,7 +30,7 @@ export async function htmlReport(info: ReportInfo, reports: ActionReport[]): Pro
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; font-src data:">
 <title>GuardParity report, ${escape(info.app)}</title>
 <style>
-@font-face { font-family: "Besley"; src: url(data:font/woff2;base64,${display}) format("woff2"); font-weight: 400 900; }
+@font-face { font-family: "Besley"; src: url(data:font/woff2;base64,${display}) format("woff2"); font-weight: 400 900; unicode-range: U+0-2F, U+3A-10FFFF; }
 @font-face { font-family: "Public Sans"; src: url(data:font/woff2;base64,${body}) format("woff2"); font-weight: 100 900; }
 ${STYLES}
 </style>
@@ -120,7 +120,7 @@ const font = async (file: string) => (await readFile(fileURLToPath(import.meta.r
 const STYLES = `
 :root {
   --paper: #faf9f6; --paper-2: #f1efe8; --ink: #201f1c; --ink-2: #5c5a52; --rule: #d9d5ca; --bad: #a3281b;
-  --display: "Besley", "Rockwell", serif; --body: "Public Sans", "Segoe UI", sans-serif; --code: "Cascadia Mono", "Consolas", monospace;
+  --display: "Besley", "Public Sans", serif; --body: "Public Sans", "Segoe UI", sans-serif; --code: "Cascadia Mono", "Consolas", monospace;
 }
 * { box-sizing: border-box; }
 html, body { overflow-x: clip; }

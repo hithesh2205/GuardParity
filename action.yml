@@ -1,0 +1,78 @@
+name: GuardParity
+description: Fails a pull request when an AI agent tool can skip an approval that people have to give on screen.
+branding:
+  icon: shield
+  color: green
+
+inputs:
+  config:
+    description: Path to the GuardParity config file, from the root of your repository.
+    required: true
+  targets:
+    description: Versions of the app to scan, one per line. All of them if left empty.
+    default: ""
+  actions:
+    description: Ids of the actions to scan, one per line. All of them if left empty.
+    default: ""
+  strict:
+    description: Set to "true" to also fail when a check is only left to the agent.
+    default: "false"
+  report-name:
+    description: Name of the uploaded report. Change it when you use this action more than once in a workflow.
+    default: guardparity-report
+
+outputs:
+  report-folder:
+    description: Folder with report.html and report.json.
+    value: ${{ steps.prepare.outputs.folder }}
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v7
+      with:
+        node-version: 24
+
+    - id: prepare
+      shell: bash
+      working-directory: ${{ github.action_path }}
+      env:
+        REPORT_NAME: ${{ inputs.report-name }}
+      run: |
+        [ -d node_modules ] || npm ci --omit=dev --no-audit --no-fund
+        echo "chrome=$(node -p 'require("fs").readFileSync("src/adapter/webmcp.ts", "utf8").match(/CHROME_BUILD = "([^"]+)"/)[1]')" >> "$GITHUB_OUTPUT"
+        echo "folder=$RUNNER_TEMP/guardparity/${REPORT_NAME//[^A-Za-z0-9_-]/-}" >> "$GITHUB_OUTPUT"
+
+    - uses: actions/cache@v6
+      with:
+        path: ~/.cache/guardparity
+        key: guardparity-chrome-${{ runner.os }}-${{ runner.arch }}-${{ steps.prepare.outputs.chrome }}
+
+    - shell: bash
+      working-directory: ${{ github.action_path }}
+      run: npm run setup:chrome
+
+    - name: Scan
+      shell: bash
+      env:
+        # Passed as variables, not pasted into the script, so a value can never run as a command.
+        ACTION_PATH: ${{ github.action_path }}
+        CONFIG: ${{ inputs.config }}
+        TARGETS: ${{ inputs.targets }}
+        ACTIONS: ${{ inputs.actions }}
+        STRICT: ${{ inputs.strict }}
+        OUT: ${{ steps.prepare.outputs.folder }}
+        NODE_NO_WARNINGS: "1"
+      run: |
+        options=("--out=$OUT")
+        while IFS= read -r name; do [ -z "$name" ] || options+=("--target=$name"); done <<< "$TARGETS"
+        while IFS= read -r name; do [ -z "$name" ] || options+=("--action=$name"); done <<< "$ACTIONS"
+        [ "$STRICT" != "true" ] || options+=("--strict")
+        node "$ACTION_PATH/src/cli.ts" scan "${options[@]}" -- "$CONFIG"
+
+    - uses: actions/upload-artifact@v7
+      if: always()
+      with:
+        name: ${{ inputs.report-name }}
+        path: ${{ steps.prepare.outputs.folder }}
+        if-no-files-found: ignore

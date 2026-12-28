@@ -32,8 +32,11 @@ export interface ActionConfig {
     done: string | RegExp;
   };
   tool: { name: string; input: Record<string, unknown> };
-  /** What the user types to approve. The password is hidden in every report. */
-  proofs?: { password?: string; typedText?: string };
+  /**
+   * How the user approves. The password is hidden in every report. For a
+   * passkey, signIn must set one up; the scan brings a virtual fingerprint device.
+   */
+  proofs?: { password?: string; typedText?: string; passkey?: boolean };
 }
 
 export interface Target {

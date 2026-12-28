@@ -1,4 +1,6 @@
+import { startAuthentication } from "@simplewebauthn/browser";
 import { CLOSING_PHRASE, PROOF, type ActionFacts, type Proof } from "../actions.ts";
+import type { PendingAction } from "./api.ts";
 import { field, h, whileBusy } from "./dom.ts";
 import { formatRupees } from "./money.ts";
 
@@ -7,6 +9,8 @@ interface Confirmation {
   askedByAgent: boolean;
   /** False only in the "partial" build, where the tool forgets the second check. */
   askForProof?: boolean;
+  /** Set when the server decides how this is approved. */
+  request?: PendingAction;
   approve: (proof: Proof) => Promise<unknown>;
   cancel?: () => Promise<unknown>;
 }
@@ -50,9 +54,11 @@ export const isConfirming = () => document.querySelector("dialog[open]") !== nul
 
 /** The approval form, used both in a dialog and on its own page. Calls onSettled once, with the user's answer. */
 export function approvalForm(confirmation: Confirmation, onSettled: (approved: boolean) => void) {
-  const { facts, askedByAgent, askForProof = true, approve, cancel } = confirmation;
+  const { facts, askedByAgent, askForProof = true, request, approve, cancel } = confirmation;
   const wording = wordingFor(facts);
-  const proofKind = PROOF[facts.kind];
+  const proofKind = request?.method ?? PROOF[facts.kind];
+  const passkey = request?.passkey;
+  const typesProof = askForProof && !passkey;
   const input = proofKind === "password"
     ? h("input", { id: "proof", name: "password", type: "password", autocomplete: "current-password" })
     : h("input", { id: "proof", name: "phrase", type: "text", autocomplete: "off", autocapitalize: "none", spellcheck: "false" });
@@ -80,14 +86,16 @@ export function approvalForm(confirmation: Confirmation, onSettled: (approved: b
     h("dl", { class: "particulars" },
       ...wording.rows.flatMap(([term, value, small]) => [h("dt", {}, term), h("dd", {}, value, small ? h("span", {}, small) : null)])),
     h("p", {}, wording.warning),
-    askForProof ? proofField.root : problem,
+    passkey !== undefined && h("p", {}, "Your device will ask for your fingerprint, face or PIN."),
+    typesProof ? proofField.root : problem,
     h("div", { class: "actions" }, approveButton, backButton));
 
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     if (state !== "open") return;
-    const proof: Proof = askForProof ? { [proofKind]: input.value } : {};
-    if (askForProof && (proofKind === "password" ? !input.value : input.value.trim() !== CLOSING_PHRASE)) {
+    problem.textContent = "";
+    let proof: Proof = typesProof ? { [proofKind]: input.value } : {};
+    if (typesProof && (proofKind === "password" ? !input.value : input.value.trim() !== CLOSING_PHRASE)) {
       proofField.setError(proofKind === "password" ? "Enter your password to approve this." : `This must read: ${CLOSING_PHRASE}`);
       input.focus();
       return;
@@ -96,19 +104,30 @@ export function approvalForm(confirmation: Confirmation, onSettled: (approved: b
     state = "sending";
     backButton.disabled = true;
     try {
-      await whileBusy(approveButton, "One moment", async () => void (await approve(proof)));
+      await whileBusy(approveButton, "One moment", async () => {
+        if (passkey) proof = { passkey: await askDevice(passkey) };
+        await approve(proof);
+      });
       settle(true);
     } catch (error) {
       state = "open";
       backButton.disabled = false;
-      if (!askForProof) problem.textContent = (error as Error).message;
+      if (!typesProof) problem.textContent = (error as Error).message;
       else {
         proofField.setError((error as Error).message);
         input.select();
       }
     }
   });
-  return { form, goBack, focus: () => (askForProof ? input : backButton).focus() };
+  return { form, goBack, focus: () => (typesProof ? input : backButton).focus() };
+}
+
+async function askDevice(optionsJSON: NonNullable<PendingAction["passkey"]>) {
+  try {
+    return await startAuthentication({ optionsJSON });
+  } catch {
+    throw new Error("Your device did not confirm that it was you. Nothing was changed.");
+  }
 }
 
 /** Asks in a dialog over the current page. Resolves true only if the user approved and it went through. */

@@ -18,7 +18,7 @@ export type ActionFacts =
   | { kind: "email"; from: string; to: string }
   | { kind: "close"; accounts: number; totalPaise: number };
 
-/** What each action needs besides a confirmation. */
+/** What each action needs besides a confirmation. The passkey build asks for a passkey instead. */
 export const PROOF: Record<ActionKind, "password" | "phrase"> = { transfer: "password", email: "password", close: "phrase" };
 
-export interface Proof { password?: string; phrase?: string }
+export interface Proof { password?: string; phrase?: string; passkey?: unknown }

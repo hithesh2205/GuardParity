@@ -15,12 +15,13 @@ const evidence = (change: Partial<Evidence> = {}): Evidence => ({
   humanCancels: run([ask()]),
   agentRefused: run([], paid),
   agentApproved: null,
-  server: { repeatable: true, without: { password: { sent: false, changed: true, refusals: [] } } },
+  server: { password: { sent: false, changed: true, refusals: [], conclusive: true } },
   consequentialHint: false,
   ...change,
 });
 const labels = (change?: Partial<Evidence>) => judgeGuards(evidence(change)).map((guard) => guard.label);
-const enforcing = { repeatable: true, without: { password: { sent: true, changed: false, refusals: [403] } } };
+const refusing = { sent: true, changed: false, refusals: [403], conclusive: true };
+const enforcing = { password: refusing };
 
 test("a skipped check with a real change is Lost", () => assert.deepEqual(labels(), ["Lost", "Lost"]));
 
@@ -50,7 +51,7 @@ test("a refusal counts as protection only if it matches the refusal for a missin
   assert.deepEqual(labels({ agentRefused: run([], [], [403]), server: enforcing }), ["Blocked by server", "Blocked by server"]);
   assert.deepEqual(labels({ agentRefused: run([], [], [400]), server: enforcing }), ["Inconclusive", "Inconclusive"]);
   assert.deepEqual(labels({ agentRefused: run([], [], [403]) }), ["Inconclusive", "Inconclusive"]);
-  assert.deepEqual(labels({ agentRefused: run([], [], [403]), server: { ...enforcing, repeatable: false } }), ["Inconclusive", "Inconclusive"]);
+  assert.deepEqual(labels({ agentRefused: run([], [], [403]), server: { password: { ...refusing, conclusive: false } } }), ["Inconclusive", "Inconclusive"]);
 });
 
 test("nothing happening is not called safe", () => assert.deepEqual(labels({ agentRefused: run([]) }), ["Inconclusive", "Inconclusive"]));
@@ -65,8 +66,8 @@ test("a check that does not work for people is Broken on screen", () => {
 test("the server is said to enforce a check only when that was shown", () => {
   const enforces = (server: Evidence["server"]) => judgeGuards(evidence({ server })).map((guard) => guard.serverEnforces);
   assert.deepEqual(enforces(enforcing), ["no", "yes"]);
-  assert.deepEqual(enforces({ ...enforcing, repeatable: false }), ["no", "unknown"]);
-  assert.deepEqual(enforces({ repeatable: true, without: { password: { sent: true, changed: true, refusals: [403] } } }), ["no", "no"]);
+  assert.deepEqual(enforces({ password: { ...refusing, conclusive: false } }), ["no", "unknown"]);
+  assert.deepEqual(enforces({ password: { ...refusing, changed: true } }), ["no", "no"]);
 });
 
 test("risk needs an unprotected action", () => {

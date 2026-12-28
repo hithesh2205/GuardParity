@@ -40,6 +40,11 @@ export class Recorder {
     }
   }
 
+  /** Start counting silence from now, for when the scan itself just did something. */
+  touch(): void {
+    this.#lastActivity = Date.now();
+  }
+
   /** Forget everything so far, such as the sign-in. */
   clear(): void {
     this.requests.length = 0;

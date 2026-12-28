@@ -1,6 +1,6 @@
 {
   "name": "guardparity",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "description": "Checks whether AI agents can do risky things on a website without the approval a human would have to give.",
   "type": "module",
@@ -15,12 +15,14 @@
     "typecheck": "tsc --noEmit",
     "test": "node --test \"tests/**/*.test.ts\"",
     "scan": "npm run -s build && node src/cli.ts scan apps/minibank/guardparity.config.ts",
-    "test:fast": "node --test tests/judge.test.ts tests/parts.test.ts tests/money.test.ts tests/server.test.ts"
+    "test:fast": "node --test tests/judge.test.ts tests/parts.test.ts tests/money.test.ts tests/server.test.ts tests/attacks.test.ts"
   },
   "dependencies": {
     "@fontsource-variable/besley": "^6.0.0",
     "@fontsource-variable/public-sans": "^6.0.1",
     "@puppeteer/browsers": "^3.3.3",
+    "@simplewebauthn/browser": "^14.2.0",
+    "@simplewebauthn/server": "^14.2.1",
     "express": "^5.3.0",
     "playwright-core": "^1.66.1"
   },

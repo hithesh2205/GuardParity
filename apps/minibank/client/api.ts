@@ -1,11 +1,17 @@
 import type { ActionFacts, ActionInput, Proof } from "../actions.ts";
+import type { PublicKeyCredentialCreationOptionsJSON, PublicKeyCredentialRequestOptionsJSON } from "@simplewebauthn/browser";
 import type { Variant } from "../variants.ts";
 
 export interface Account { id: number; name: string; number: string; balancePaise: number }
 export interface Payee { id: number; name: string; bank: string; number: string }
-export interface Overview { name: string; email: string; accounts: Account[]; payees: Payee[] }
+export interface Overview { name: string; email: string; passkey: "ready" | "missing" | "not used"; accounts: Account[]; payees: Payee[] }
 export interface Entry { id: number; at: number; particulars: string; amountPaise: number; balancePaise: number }
-export interface PendingAction { id: string; facts: ActionFacts }
+export interface PendingAction {
+  id: string;
+  facts: ActionFacts;
+  method: "password" | "phrase" | "passkey";
+  passkey?: PublicKeyCredentialRequestOptionsJSON;
+}
 
 export class ApiError extends Error {
   readonly status: number;
@@ -43,5 +49,7 @@ export const api = {
   request: (input: ActionInput) => call<PendingAction>("POST", "/requests", input),
   readRequest: (id: string) => call<PendingAction>("GET", `/requests/${encodeURIComponent(id)}`),
   approve: (id: string, proof: Proof) => call<ActionFacts>("POST", `/requests/${encodeURIComponent(id)}/approve`, proof),
+  startPasskey: (password: string) => call<PublicKeyCredentialCreationOptionsJSON>("POST", "/passkey/start", { password }),
+  finishPasskey: (passkey: unknown) => call("POST", "/passkey/finish", passkey),
   decline: (id: string) => call("POST", `/requests/${encodeURIComponent(id)}/decline`),
 };

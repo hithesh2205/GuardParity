@@ -18,7 +18,7 @@ for (const variant of VARIANTS) {
     test(`${variant}, ${action.name}: every check gets the right label`, () => {
       const report = reports.find((candidate) => candidate.target === variant && candidate.id === action.id)!;
       const expected = EXPECTED[variant];
-      const proof = action.proofs?.password ? "password" : "typed text";
+      const proof = variant === "passkey" ? "passkey" : action.proofs?.password ? "password" : "typed text";
       assert.equal(report.problem, null);
       assert.deepEqual(
         report.guards.map(({ guard, label, serverEnforces }) => ({ guard, label, serverEnforces })),

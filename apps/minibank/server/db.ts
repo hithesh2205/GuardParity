@@ -1,11 +1,12 @@
 import { DatabaseSync } from "node:sqlite";
+import { APPROVAL_TABLES } from "../../../src/approval/index.ts";
 import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 
 export const DEMO_USER = { username: "ravi", password: "monsoon-42", name: "Ravi Kulkarni", email: "ravi@example.com" };
 
 /** Raise this when the tables change. An older demo database is then rebuilt. */
-const SCHEMA_VERSION = 2;
-const TABLES = ["requests", "transfer_requests", "entries", "payees", "accounts", "sessions", "users"];
+const SCHEMA_VERSION = 3;
+const TABLES = [...APPROVAL_TABLES, "requests", "transfer_requests", "password_failures", "entries", "payees", "accounts", "sessions", "users"];
 
 const SCHEMA = `
   PRAGMA foreign_keys = ON;
@@ -29,11 +30,8 @@ const SCHEMA = `
     at INTEGER NOT NULL, particulars TEXT NOT NULL,
     amount_paise INTEGER NOT NULL, balance_paise INTEGER NOT NULL
   );
-  CREATE TABLE IF NOT EXISTS requests (
-    id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    input TEXT NOT NULL, status TEXT NOT NULL CHECK (status IN ('pending', 'done', 'declined')),
-    expires_at INTEGER NOT NULL
+  CREATE TABLE IF NOT EXISTS password_failures (
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, at INTEGER NOT NULL
   );
 `;
 
@@ -64,6 +62,8 @@ export function inTransaction<T>(db: DatabaseSync, work: () => T): T {
 }
 
 export function resetDatabase(db: DatabaseSync): void {
+  const existing = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((row) => row.name));
+  for (const table of APPROVAL_TABLES) if (existing.has(table)) db.exec(`DELETE FROM ${table}`);
   db.exec("DELETE FROM users"); // everything else belongs to a user and goes with it
   seed(db);
 }

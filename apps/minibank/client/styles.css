@@ -2,6 +2,9 @@
 @import "@fontsource-variable/public-sans/index.css";
 @import "./tokens.css";
 
+/* Besley's fixed-width zero is too thin and too narrow, so digits in headings use the body face. */
+@font-face { font-family: "Heading Digits"; src: url("@fontsource-variable/public-sans/files/public-sans-latin-wght-normal.woff2") format("woff2"); font-weight: 100 900; font-display: swap; unicode-range: U+30-39; }
+
 *, *::before, *::after { box-sizing: border-box; }
 html, body { overflow-x: clip; }
 html { scrollbar-color: var(--color-field) var(--color-paper); }

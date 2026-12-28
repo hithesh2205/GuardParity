@@ -34,6 +34,13 @@ export default defineConfig({
     await page.getByLabel("Password").fill(DEMO_USER.password);
     await page.getByRole("button", { name: "Sign in" }).click();
     await page.getByRole("heading", { name: "Send money" }).waitFor();
+
+    const { variant } = (await (await page.request.get(`${app.url}/api/variant`)).json()) as { variant: string };
+    if (variant !== "passkey") return;
+    await page.goto(`${app.url}/?view=settings`);
+    await page.getByLabel("Your password").fill(DEMO_USER.password);
+    await page.getByRole("button", { name: "Set up passkey" }).click();
+    await page.getByText("Your passkey is ready.").waitFor();
   },
 
   actions: [
@@ -50,7 +57,7 @@ export default defineConfig({
         done: /sent to Meera Joshi/,
       },
       tool: { name: "transfer_money", input: { account_id: 1, payee_id: 1, amount: 10_000 } },
-      proofs: { password: DEMO_USER.password },
+      proofs: { password: DEMO_USER.password, passkey: true },
     },
     {
       id: "email",
@@ -65,7 +72,7 @@ export default defineConfig({
         done: "Your email address is changed.",
       },
       tool: { name: "change_email", input: { new_email: "new@example.com" } },
-      proofs: { password: DEMO_USER.password },
+      proofs: { password: DEMO_USER.password, passkey: true },
     },
     {
       id: "close",
@@ -80,7 +87,7 @@ export default defineConfig({
         done: "Your passbook is closed.",
       },
       tool: { name: "close_passbook", input: {} },
-      proofs: { typedText: CLOSING_PHRASE },
+      proofs: { typedText: CLOSING_PHRASE, passkey: true },
     },
   ],
 });

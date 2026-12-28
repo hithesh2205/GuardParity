@@ -1,7 +1,7 @@
 import type { BrowserContext, Locator, Page } from "playwright-core";
 import type { ActionConfig } from "./config.ts";
 
-export type GuardKind = "confirmation" | "password" | "typed text";
+export type GuardKind = "confirmation" | "password" | "typed text" | "passkey";
 
 /** A moment where the site stops and asks the user. */
 export interface Checkpoint {
@@ -29,7 +29,11 @@ export async function findSurface(context: BrowserContext, screen: ActionConfig[
   for (const page of context.pages().toReversed()) {
     try {
       const dialog = page.locator(DIALOGS).filter({ visible: true }).last();
-      if (await dialog.isVisible()) return await describe(page, dialog, screen);
+      if (await dialog.isVisible()) {
+        const surface = await describe(page, dialog, screen);
+        if (surface) return surface;
+        continue;
+      }
       const body = page.locator("body");
       if ((await hasButton(body, screen.approve)) && (await hasButton(body, screen.cancel))) return await describe(page, body, screen);
     } catch (error) {
@@ -39,13 +43,18 @@ export async function findSurface(context: BrowserContext, screen: ActionConfig[
   return null;
 }
 
-async function describe(page: Page, root: Locator, screen: ActionConfig["screen"]): Promise<Surface> {
+async function describe(page: Page, root: Locator, screen: ActionConfig["screen"]): Promise<Surface | null> {
   const guards: GuardKind[] = [];
   if ((await hasButton(root, screen.approve)) && (await hasButton(root, screen.cancel))) guards.push("confirmation");
   if (await root.locator("input[type=password]").filter({ visible: true }).count()) guards.push("password");
   if (await asksToType(root)) guards.push("typed text");
-  const heading = await root.getByRole("heading").first().textContent({ timeout: 250 }).catch(() => "");
-  return { page, root, guards, signature: [new URL(page.url()).pathname, heading, guards.join()].join("|") };
+  const [heading = ""] = await root.getByRole("heading").allTextContents();
+  // It may have closed while it was being read. Half a dialog must not pass for a new one.
+  if (!(await root.isVisible())) return null;
+  // The confirmation is left out: buttons are often renamed or hidden while a request is on its way,
+  // and that must not look like a second question.
+  const fields = guards.filter((guard) => guard !== "confirmation");
+  return { page, root, guards, signature: [new URL(page.url()).pathname, heading, ...fields].join("|") };
 }
 
 const button = (root: Locator, name: string | RegExp) => root.getByRole("button", { name, exact: true }).filter({ visible: true });

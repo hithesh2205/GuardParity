@@ -4,6 +4,8 @@ import { redactor } from "../src/detector/redact.ts";
 import { limiter, type ActionReport } from "../src/detector/scan.ts";
 import { changesBetween, sameChange } from "../src/detector/state.ts";
 import { htmlReport } from "../src/report/html.ts";
+import { markdownReport } from "../src/report/markdown.ts";
+import { textReport } from "../src/report/text.ts";
 
 test("state changes are found whatever the row order", () => {
   const before = { a: [{ id: 1, v: 1 }, { id: 2, v: 2 }], gone: [{ id: 9 }] };
@@ -44,4 +46,15 @@ test("text from the scanned site cannot become HTML in the report", async () => 
   };
   const html = await htmlReport({ app: nasty, chrome: "1", ranAt: "2026-12-28T00:00:00Z" }, [report]);
   assert.ok(!html.includes("<img"));
+});
+
+test("text from the scanned site cannot break out of the Markdown or terminal report", () => {
+  const nasty = "x | y\n::error::boo <img src=x> [a](http://evil.example) \u001b[31m";
+  const report: ActionReport = {
+    target: "t", id: "i", action: nasty, tool: "t", hints: null, verdict: "inconclusive", risk: null, changedOnAgentPath: false, problem: nasty, guards: [], runs: [],
+  };
+  const markdown = markdownReport({ app: "a", chrome: "1", ranAt: "" }, [report]);
+  assert.ok(!/<img|\[a\]|::error|\u001b/.test(markdown), markdown);
+  assert.equal(markdown.split("\n").filter((line) => line.startsWith("| t |")).length, 1);
+  assert.ok(!/^::|\u001b/m.test(textReport([{ ...report, action: "Pay" }])));
 });

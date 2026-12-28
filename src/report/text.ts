@@ -1,12 +1,15 @@
 import type { ActionReport } from "../detector/scan.ts";
 
+/** Text from the scanned site must not add lines or terminal codes to the output. */
+const oneLine = (text: string) => text.replace(/\p{Cc}+/gu, " ").trim();
+
 /** One line per action, then the reasons for anything that needs attention. */
 export function textReport(reports: ActionReport[]): string {
   const rows = reports.map((report) => [
     report.target,
     report.action,
     report.risk ? `${report.verdict.toUpperCase()} (${report.risk})` : report.verdict,
-    report.problem ?? report.guards.map(({ guard, label }) => `${guard}: ${label}`).join("; "),
+    oneLine(report.problem ?? "") || report.guards.map(({ guard, label }) => `${guard}: ${label}`).join("; "),
   ]);
   const heads = ["Version", "Action", "Result", "Checks"];
   const widths = heads.map((head, index) => Math.max(head.length, ...rows.map((row) => row[index]!.length)));

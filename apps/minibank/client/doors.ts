@@ -1,13 +1,13 @@
 // The two doors to each risky action. Compare them to see what each build gets right or wrong.
 
 import { PROOF, type ActionFacts, type ActionInput } from "../actions.ts";
-import type { Variant } from "../variants.ts";
+import { waitsForApproval, type Variant } from "../variants.ts";
 import { api, type Overview } from "./api.ts";
 import { confirmInDialog, isConfirming } from "./confirm.ts";
 
 /** The human door. The person sees the same approval in every build. */
 export async function doFromScreen(variant: Variant, overview: Overview, input: ActionInput): Promise<boolean> {
-  if (variant === "guarded" || variant === "approval-page") return requestAndAsk(input, false);
+  if (waitsForApproval(variant)) return requestAndAsk(input, false);
 
   const facts = describe(overview, input);
   if (variant === "broken-screen") {
@@ -38,6 +38,7 @@ export async function doFromTool(variant: Variant, input: ActionInput): Promise<
 
   switch (variant) {
     case "guarded":
+    case "passkey":
       return (await requestAndAsk(input, true)) ? { status: "done" } : declined;
     case "approval-page": {
       const { id } = await api.request(input);
@@ -61,8 +62,9 @@ export async function doFromTool(variant: Variant, input: ActionInput): Promise<
 
 /** Stores the action on the server, then shows the server's own copy of it. */
 async function requestAndAsk(input: ActionInput, askedByAgent: boolean): Promise<boolean> {
-  const { id, facts } = await api.request(input);
-  return confirmInDialog({ facts, askedByAgent, approve: (proof) => api.approve(id, proof), cancel: () => api.decline(id) });
+  const request = await api.request(input);
+  const { id, facts } = request;
+  return confirmInDialog({ facts, askedByAgent, request, approve: (proof) => api.approve(id, proof), cancel: () => api.decline(id) });
 }
 
 function describe(overview: Overview, input: ActionInput): ActionFacts {

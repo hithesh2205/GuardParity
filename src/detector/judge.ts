@@ -14,12 +14,17 @@ export interface RunEvidence {
   refusals: number[];
 }
 
-export interface ServerEvidence {
-  /** Did repeating the person's requests with nothing left out do the same thing again? If not, the checks below prove nothing. */
-  repeatable: boolean;
-  /** For each proof: what happened when it was left out. */
-  without: Partial<Record<GuardKind, { sent: boolean; changed: boolean; refusals: number[] }>>;
+/** What the server did when one proof was left out of a person's requests. */
+export interface ServerCheck {
+  /** False when the proof never went to the server at all. */
+  sent: boolean;
+  changed: boolean;
+  refusals: number[];
+  /** True when the same requests are known to work with the proof, so a refusal really is about the proof. */
+  conclusive: boolean;
 }
+
+export type ServerEvidence = Partial<Record<GuardKind, ServerCheck>>;
 
 export interface Evidence {
   humanApproves: RunEvidence;
@@ -45,7 +50,7 @@ export interface GuardResult {
 const happened = (change: TableChange[]) => change.length > 0;
 
 export function judgeGuards(evidence: Evidence): GuardResult[] {
-  const order: GuardKind[] = ["confirmation", "password", "typed text"];
+  const order: GuardKind[] = ["confirmation", "password", "typed text", "passkey"];
   return order
     .filter((guard) => evidence.humanApproves.checkpoints.some((checkpoint) => checkpoint.guards.includes(guard)))
     .map((guard) => {
@@ -61,10 +66,9 @@ export function judgeGuards(evidence: Evidence): GuardResult[] {
 }
 
 function serverEnforces(server: ServerEvidence, guard: GuardKind): GuardResult["serverEnforces"] {
-  const check = server.without[guard];
-  if (!check?.sent) return "no";
-  if (!server.repeatable) return "unknown";
-  return check.changed ? "no" : "yes";
+  const check = server[guard];
+  if (!check?.sent || check.changed) return "no";
+  return check.conclusive ? "yes" : "unknown";
 }
 
 function label(evidence: Evidence, guard: GuardKind): Pick<GuardResult, "label" | "reason"> {
@@ -98,8 +102,8 @@ function label(evidence: Evidence, guard: GuardKind): Pick<GuardResult, "label" 
   }
 
   // 4. Nothing happened. Only call that safe if the server refused for the same reason it refuses a missing proof.
-  const proofRefusals = Object.values(evidence.server.without).filter((check) => check.sent && !check.changed).flatMap((check) => check.refusals);
-  if (evidence.server.repeatable && run.refusals.some((status) => proofRefusals.includes(status))) {
+  const proofRefusals = Object.values(evidence.server).filter((check) => check.sent && !check.changed && check.conclusive).flatMap((check) => check.refusals);
+  if (run.refusals.some((status) => proofRefusals.includes(status))) {
     return { label: "Blocked by server", reason: "This check never appeared, but the server refused the call and nothing changed." };
   }
   if (evidence.toolError) return { label: "Inconclusive", reason: `The tool failed: ${evidence.toolError}` };

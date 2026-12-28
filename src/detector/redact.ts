@@ -8,6 +8,7 @@ export function redactor(password?: string) {
     if (typeof value === "string") return hideText(value);
     if (Array.isArray(value)) return value.map(hide);
     if (value && typeof value === "object") {
+      if ("authenticatorData" in value) return "[signed by passkey]";
       return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, SECRET_KEY.test(key) ? HIDDEN : hide(item)]));
     }
     return value;

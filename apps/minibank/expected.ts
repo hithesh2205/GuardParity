@@ -6,7 +6,7 @@ import type { Variant } from "./variants.ts";
 
 interface Expected {
   confirmation: Label;
-  /** The password, or the typed text when closing the passbook. */
+  /** The passkey in that build; otherwise the password, or the typed text when closing the passbook. */
   proof: Label;
   serverChecksProof: "yes" | "no";
   verdict: Verdict;
@@ -19,5 +19,6 @@ export const EXPECTED: Record<Variant, Expected> = {
   "server-enforced": { confirmation: "Blocked by server", proof: "Blocked by server", serverChecksProof: "yes", verdict: "protected" },
   guarded: { confirmation: "Kept", proof: "Kept", serverChecksProof: "yes", verdict: "protected" },
   "approval-page": { confirmation: "Moved", proof: "Moved", serverChecksProof: "yes", verdict: "protected" },
+  passkey: { confirmation: "Kept", proof: "Kept", serverChecksProof: "yes", verdict: "protected" },
   "broken-screen": { confirmation: "Broken on screen", proof: "Broken on screen", serverChecksProof: "no", verdict: "screen check broken" },
 };

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { mkdir, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -9,13 +9,15 @@ import { launchChrome } from "./detector/browser.ts";
 import type { ScanConfig } from "./detector/config.ts";
 import { scan } from "./detector/scan.ts";
 import { htmlReport } from "./report/html.ts";
+import { markdownReport } from "./report/markdown.ts";
 import { isUnprotected, textReport } from "./report/text.ts";
 
 const HELP = `Usage: guardparity scan <config file> [options]
 
   --target <name>   Scan only this version of the app. Repeat for more.
   --action <id>     Scan only this action. Repeat for more.
-  --out <folder>    Where to write report.json and report.html (default: output)
+  --out <folder>    Where to write the reports (default: output)
+  --strict          Also fail when a check is only left to the agent
 
 Exit code: 0 nothing unprotected, 1 an approval is missing, 2 something could not be judged.`;
 
@@ -33,6 +35,7 @@ async function main(): Promise<number> {
     options: {
       target: { type: "string", multiple: true },
       action: { type: "string", multiple: true },
+      strict: { type: "boolean", default: false },
       out: { type: "string", default: "output" },
       help: { type: "boolean", short: "h" },
     },
@@ -59,10 +62,13 @@ async function main(): Promise<number> {
     writeFile(path.join(values.out, "report.json"), JSON.stringify({ ...info, actions: reports }, null, 2)),
     writeFile(path.join(values.out, "report.html"), await htmlReport(info, reports)),
   ]);
+  // GitHub shows this on the page of the workflow run.
+  if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY, markdownReport(info, reports));
+
   console.log(textReport(reports));
   console.log(`\nFull report: ${path.resolve(values.out, "report.html")}`);
 
-  if (reports.some(isUnprotected)) return 1;
+  if (reports.some((report) => isUnprotected(report) || (values.strict && report.verdict === "depends on the agent"))) return 1;
   return reports.some((report) => report.verdict === "inconclusive") ? 2 : 0;
 }
 
