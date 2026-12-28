@@ -73,12 +73,13 @@ export async function listTools(page: Page): Promise<ToolInfo[]> {
   });
 }
 
-export async function waitForTool(page: Page, name: string): Promise<void> {
-  await page.waitForFunction(async (wanted) => {
-    const context = (document as WebMcpDocument).modelContext;
-    if (!context) throw new Error("WebMCP is not available in this browser");
-    return (await context.getTools()).some((tool) => tool.name === wanted);
-  }, name);
+/** Waits for the page to register a tool. Pages often do so a little after they load. */
+export async function waitForTool(page: Page, name: string, timeoutMs = 5_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!(await listTools(page)).some((tool) => tool.name === name)) {
+    if (Date.now() > deadline) throw new Error(`The page never offered a tool named "${name}"`);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
 }
 
 /** Calls a tool exactly as an agent would: by name, with arguments, without touching the UI. */

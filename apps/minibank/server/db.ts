@@ -1,40 +1,49 @@
 import { DatabaseSync } from "node:sqlite";
 import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 
-export const DEMO_USER = { username: "ravi", password: "monsoon-42", name: "Ravi Kulkarni" };
+export const DEMO_USER = { username: "ravi", password: "monsoon-42", name: "Ravi Kulkarni", email: "ravi@example.com" };
+
+/** Raise this when the tables change. An older demo database is then rebuilt. */
+const SCHEMA_VERSION = 2;
+const TABLES = ["requests", "transfer_requests", "entries", "payees", "accounts", "sessions", "users"];
 
 const SCHEMA = `
   PRAGMA foreign_keys = ON;
   CREATE TABLE IF NOT EXISTS users (
-    id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE, name TEXT NOT NULL, password_hash TEXT NOT NULL
+    id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
+    email TEXT NOT NULL, password_hash TEXT NOT NULL
   );
   CREATE TABLE IF NOT EXISTS sessions (
-    id TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), expires_at INTEGER NOT NULL
+    id TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, expires_at INTEGER NOT NULL
   );
   CREATE TABLE IF NOT EXISTS accounts (
-    id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id),
+    id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     name TEXT NOT NULL, number TEXT NOT NULL, balance_paise INTEGER NOT NULL CHECK (balance_paise >= 0)
   );
   CREATE TABLE IF NOT EXISTS payees (
-    id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id),
+    id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     name TEXT NOT NULL, bank TEXT NOT NULL, number TEXT NOT NULL
   );
   CREATE TABLE IF NOT EXISTS entries (
-    id INTEGER PRIMARY KEY, account_id INTEGER NOT NULL REFERENCES accounts(id),
+    id INTEGER PRIMARY KEY, account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
     at INTEGER NOT NULL, particulars TEXT NOT NULL,
     amount_paise INTEGER NOT NULL, balance_paise INTEGER NOT NULL
   );
-  CREATE TABLE IF NOT EXISTS transfer_requests (
+  CREATE TABLE IF NOT EXISTS requests (
     id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-    user_id INTEGER NOT NULL REFERENCES users(id),
-    account_id INTEGER NOT NULL REFERENCES accounts(id), payee_id INTEGER NOT NULL REFERENCES payees(id),
-    amount_paise INTEGER NOT NULL, status TEXT NOT NULL CHECK (status IN ('pending', 'done', 'declined')),
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    input TEXT NOT NULL, status TEXT NOT NULL CHECK (status IN ('pending', 'done', 'declined')),
     expires_at INTEGER NOT NULL
   );
 `;
 
 export function openDatabase(path: string): DatabaseSync {
   const db = new DatabaseSync(path);
+  const { user_version } = db.prepare("PRAGMA user_version").get() as { user_version: number };
+  if (user_version !== SCHEMA_VERSION) {
+    for (const table of TABLES) db.exec(`DROP TABLE IF EXISTS ${table}`);
+    db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+  }
   db.exec(SCHEMA);
   const { count } = db.prepare("SELECT COUNT(*) AS count FROM users").get() as { count: number };
   if (count === 0) seed(db);
@@ -55,11 +64,7 @@ export function inTransaction<T>(db: DatabaseSync, work: () => T): T {
 }
 
 export function resetDatabase(db: DatabaseSync): void {
-  inTransaction(db, () => {
-    for (const table of ["transfer_requests", "entries", "payees", "accounts", "sessions", "users"]) {
-      db.exec(`DELETE FROM ${table}`);
-    }
-  });
+  db.exec("DELETE FROM users"); // everything else belongs to a user and goes with it
   seed(db);
 }
 
@@ -73,10 +78,13 @@ export function passwordMatches(password: string, stored: string): boolean {
   return timingSafeEqual(scryptSync(password, Buffer.from(salt, "hex"), 32), Buffer.from(hash, "hex"));
 }
 
-export function addUser(db: DatabaseSync, user: { username: string; password: string; name: string }): number {
+/** Hashing is slow on purpose. Every scan run seeds a new bank, so the demo user's hash is made once. */
+let demoHash: string | undefined;
+
+export function addUser(db: DatabaseSync, user: { username: string; password: string; name: string; email: string }): number {
   const result = db
-    .prepare("INSERT INTO users (username, name, password_hash) VALUES (?, ?, ?)")
-    .run(user.username, user.name, hashPassword(user.password));
+    .prepare("INSERT INTO users (username, name, email, password_hash) VALUES (?, ?, ?, ?)")
+    .run(user.username, user.name, user.email, user === DEMO_USER ? (demoHash ??= hashPassword(user.password)) : hashPassword(user.password));
   return Number(result.lastInsertRowid);
 }
 

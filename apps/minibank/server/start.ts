@@ -1,8 +1,8 @@
 import type { AddressInfo } from "node:net";
 import type { DatabaseSync } from "node:sqlite";
-import { createApp } from "../../apps/minibank/server/app.ts";
-import { openDatabase } from "../../apps/minibank/server/db.ts";
-import type { Variant } from "../../apps/minibank/variants.ts";
+import type { Variant } from "../variants.ts";
+import { createApp } from "./app.ts";
+import { openDatabase } from "./db.ts";
 
 export interface RunningBank {
   url: string;
@@ -28,16 +28,4 @@ export async function startBank(variant: Variant): Promise<RunningBank> {
       db.close();
     },
   };
-}
-
-export interface MoneyState {
-  balances: Record<number, number>;
-  entries: number;
-}
-
-/** Reads the database directly: what really happened, not what the screen says. */
-export function readMoney(db: DatabaseSync): MoneyState {
-  const accounts = db.prepare("SELECT id, balance_paise FROM accounts").all() as Array<{ id: number; balance_paise: number }>;
-  const { entries } = db.prepare("SELECT COUNT(*) AS entries FROM entries").get() as { entries: number };
-  return { balances: Object.fromEntries(accounts.map((account) => [account.id, account.balance_paise])), entries };
 }

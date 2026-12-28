@@ -1,11 +1,11 @@
+import type { ActionFacts, ActionInput, Proof } from "../actions.ts";
 import type { Variant } from "../variants.ts";
 
 export interface Account { id: number; name: string; number: string; balancePaise: number }
 export interface Payee { id: number; name: string; bank: string; number: string }
-export interface Overview { name: string; accounts: Account[]; payees: Payee[] }
+export interface Overview { name: string; email: string; accounts: Account[]; payees: Payee[] }
 export interface Entry { id: number; at: number; particulars: string; amountPaise: number; balancePaise: number }
-export interface Transfer { accountId: number; payeeId: number; amountPaise: number }
-export interface TransferDetails extends Transfer { accountName: string; payeeName: string; payeeBank: string; payeeNumber: string }
+export interface PendingAction { id: string; facts: ActionFacts }
 
 export class ApiError extends Error {
   readonly status: number;
@@ -39,8 +39,9 @@ export const api = {
   overview: () => call<Overview>("GET", "/overview"),
   entries: (accountId: number) => call<Entry[]>("GET", `/accounts/${accountId}/entries`),
   checkPassword: (password: string) => call("POST", "/password-check", { password }),
-  transfer: (transfer: Transfer, password?: string) => call<TransferDetails>("POST", "/transfers", { ...transfer, password }),
-  requestTransfer: (transfer: Transfer) => call<TransferDetails & { id: string }>("POST", "/transfer-requests", transfer),
-  approveRequest: (id: string, password: string) => call<TransferDetails>("POST", `/transfer-requests/${id}/approve`, { password }),
-  declineRequest: (id: string) => call("POST", `/transfer-requests/${id}/decline`),
+  perform: ({ kind, ...input }: ActionInput, proof: Proof = {}) => call<ActionFacts>("POST", `/actions/${kind}`, { ...input, ...proof }),
+  request: (input: ActionInput) => call<PendingAction>("POST", "/requests", input),
+  readRequest: (id: string) => call<PendingAction>("GET", `/requests/${encodeURIComponent(id)}`),
+  approve: (id: string, proof: Proof) => call<ActionFacts>("POST", `/requests/${encodeURIComponent(id)}/approve`, proof),
+  decline: (id: string) => call("POST", `/requests/${encodeURIComponent(id)}/decline`),
 };

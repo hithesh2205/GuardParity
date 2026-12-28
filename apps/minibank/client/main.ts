@@ -1,10 +1,12 @@
 import { registerTools } from "../../../src/adapter/webmcp.ts";
+import type { ActionInput } from "../actions.ts";
 import type { Variant } from "../variants.ts";
 import { api, ApiError, type Account, type Entry, type Overview } from "./api.ts";
+import { approvalForm } from "./confirm.ts";
 import { field, h, whileBusy } from "./dom.ts";
 import { formatPlain, formatRupees, parseRupees } from "./money.ts";
+import { doFromScreen } from "./doors.ts";
 import { bankTools } from "./tools.ts";
-import { transferFromScreen } from "./transfers.ts";
 
 const root = document.querySelector<HTMLDivElement>("#app")!;
 let variant: Variant;
@@ -15,7 +17,10 @@ const footer = () => h("footer", {}, `Practice bank with fake money. Build under
 async function open(): Promise<void> {
   try {
     ({ variant } = await api.variant());
-    showPassbook(await api.overview());
+    const overview = await api.overview();
+    const requestId = /^\/approve\/([^/]+)$/.exec(location.pathname)?.[1];
+    if (requestId) await showApproval(requestId);
+    else showPage(overview);
   } catch (error) {
     if (error instanceof ApiError && error.status === 401) showSignIn();
     else showFailure(error as Error);
@@ -25,15 +30,15 @@ async function open(): Promise<void> {
 function showFailure(error: Error): void {
   root.replaceChildren(
     h("main", { class: "failure" },
-      h("h1", {}, "Your passbook did not open"),
+      h("h1", {}, "This page did not open"),
       h("p", {}, error.message),
-      h("button", { type: "button", class: "button primary", click: () => void open() }, "Try again")),
+      h("a", { class: "button primary", href: "/" }, "Open the passbook")),
   );
 }
 
 // ---- Sign in ---------------------------------------------------------------
 
-function showSignIn(): void {
+function showSignIn(message = ""): void {
   pageTools?.abort();
   const username = h("input", { id: "username", name: "username", autocomplete: "username", autocapitalize: "none", spellcheck: "false" });
   const password = h("input", { id: "password", name: "password", type: "password", autocomplete: "current-password" });
@@ -48,7 +53,7 @@ function showSignIn(): void {
     void whileBusy(button, "Signing in", async () => {
       try {
         await api.signIn(username.value, password.value);
-        showPassbook(await api.overview());
+        await open();
       } catch (error) {
         passwordField.setError((error as Error).message);
         password.select();
@@ -59,11 +64,108 @@ function showSignIn(): void {
     h("div", { class: "sign-in" },
       h("div", { class: "cover", "aria-hidden": "true" }, h("p", { class: "cover-name" }, "MiniBank"), h("p", {}, "Passbook")),
       h("main", {},
+        message && h("p", { class: "notice", role: "status" }, message),
         h("h1", {}, "Sign in to your passbook"),
         form,
         h("p", { class: "aside" }, "To look around, sign in as ", h("strong", {}, "ravi"), " with the password ", h("strong", {}, "monsoon-42"), ".")),
       footer()),
   );
+}
+
+// ---- Approval page, used by the "approval-page" build ----------------------
+
+async function showApproval(id: string): Promise<void> {
+  pageTools?.abort();
+  const { facts } = await api.readRequest(id);
+  const { form, focus } = approvalForm(
+    { facts, askedByAgent: true, approve: (proof) => api.approve(id, proof), cancel: () => api.decline(id) },
+    (approved) => {
+      history.replaceState(null, "", "/");
+      if (approved && facts.kind === "close") return showSignIn("Your passbook is closed.");
+      void open();
+    },
+  );
+  root.replaceChildren(h("header", { class: "top" }, h("a", { href: "/", class: "wordmark" }, "MiniBank")), h("main", { class: "approval-page" }, form), footer());
+  focus();
+}
+
+// ---- Signed in -------------------------------------------------------------
+
+function showPage(overview: Overview): void {
+  if (new URLSearchParams(location.search).get("view") === "settings") showSettings(overview);
+  else showPassbook(overview);
+}
+
+function topLine(overview: Overview, current: "passbook" | "settings"): HTMLElement {
+  const signOut = h("button", { type: "button", class: "text-button" }, "Sign out");
+  signOut.addEventListener("click", () => void whileBusy(signOut, "Signing out", async () => {
+    await api.signOut().catch(() => {});
+    await open();
+  }));
+  const link = (label: string, href: string, isCurrent: boolean) => h("a", { href, "aria-current": isCurrent ? "page" : undefined }, label);
+  return h("header", { class: "top" },
+    h("a", { href: "/", class: "wordmark" }, "MiniBank"),
+    h("nav", { "aria-label": "Pages" }, link("Passbook", "/", current === "passbook"), link("Settings", "/?view=settings", current === "settings")),
+    h("p", {}, overview.name), signOut);
+}
+
+function offerTools(onDone: () => void): void {
+  pageTools?.abort();
+  pageTools = new AbortController();
+  const done = (input: ActionInput) => (input.kind === "close" ? showSignIn("Your passbook is closed.") : onDone());
+  registerTools(bankTools(variant, done), pageTools.signal).catch((error) => console.error("Tools were not registered", error));
+}
+
+// ---- Settings --------------------------------------------------------------
+
+function showSettings(overview: Overview, message = ""): void {
+  const status = h("p", { class: "status", role: "status" }, message);
+  const email = h("input", { id: "email", name: "email", type: "email", autocomplete: "email", spellcheck: "false" });
+  const emailField = field("New email address", email, `Now ${overview.email}`);
+  const emailButton = h("button", { type: "submit", class: "button primary" }, "Check details");
+  const emailForm = h("form", { novalidate: true }, emailField.root, emailButton);
+  const reload = async (text: string) => showSettings(await api.overview(), text);
+
+  emailForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    status.textContent = "";
+    if (!email.value.trim() || !email.validity.valid) {
+      emailField.setError("Enter an email address such as name@example.com.");
+      return email.focus();
+    }
+    void whileBusy(emailButton, "Checking", async () => {
+      try {
+        const changed = await doFromScreen(variant, overview, { kind: "email", email: email.value.trim() });
+        if (changed) await reload("Your email address is changed.");
+        else status.textContent = "Nothing was changed.";
+      } catch (error) {
+        emailField.setError((error as Error).message);
+      }
+    });
+  });
+
+  const closeButton = h("button", { type: "button", class: "button" }, "Close my passbook");
+  closeButton.addEventListener("click", () => void whileBusy(closeButton, "Checking", async () => {
+    status.textContent = "";
+    try {
+      if (await doFromScreen(variant, overview, { kind: "close" })) showSignIn("Your passbook is closed.");
+      else status.textContent = "Nothing was changed.";
+    } catch (error) {
+      status.textContent = (error as Error).message;
+    }
+  }));
+
+  root.replaceChildren(
+    topLine(overview, "settings"),
+    h("main", { class: "settings" },
+      h("h1", {}, "Settings"),
+      status,
+      h("section", {}, h("h2", {}, "Email"), h("div", {}, h("p", {}, "Statements and sign-in help go to this address."), emailForm)),
+      h("section", {}, h("h2", {}, "Close passbook"),
+        h("div", {}, h("p", {}, "Deletes your accounts, payees and every entry. The bank keeps no copy."), closeButton))),
+    footer(),
+  );
+  offerTools(() => void reload("Your passbook was updated.").catch((error) => showFailure(error as Error)));
 }
 
 // ---- Passbook --------------------------------------------------------------
@@ -134,14 +236,8 @@ function showPassbook(overview: Overview): void {
   const form = transferForm(() => overview, status, refresh);
   form.setAccount(selected.id);
 
-  const signOut = h("button", { type: "button", class: "text-button" }, "Sign out");
-  signOut.addEventListener("click", () => void whileBusy(signOut, "Signing out", async () => {
-    await api.signOut().catch(() => {});
-    await open();
-  }));
-
   root.replaceChildren(
-    h("header", { class: "top" }, h("a", { href: "/", class: "wordmark" }, "MiniBank"), h("p", {}, overview.name), signOut),
+    topLine(overview, "passbook"),
     h("div", { class: "desk" },
       h("main", {}, accounts, h("div", { class: "balance" }, heading, accountNumber), statement),
       h("aside", { "aria-labelledby": "transfer-title" }, form.root, status)),
@@ -150,9 +246,7 @@ function showPassbook(overview: Overview): void {
   drawHeader();
   void loadEntries();
 
-  pageTools?.abort();
-  pageTools = new AbortController();
-  registerTools(bankTools(variant, () => void refresh()), pageTools.signal).catch((error) => console.error("Tools were not registered", error));
+  offerTools(() => void refresh());
 }
 
 function transferForm(getOverview: () => Overview, status: HTMLElement, onSent: () => Promise<void>) {
@@ -180,7 +274,7 @@ function transferForm(getOverview: () => Overview, status: HTMLElement, onSent: 
     const payeeName = payees.find((payee) => payee.id === Number(to.value))?.name;
     void whileBusy(button, "Checking", async () => {
       try {
-        const sent = await transferFromScreen(variant, getOverview(), { accountId: Number(from.value), payeeId: Number(to.value), amountPaise });
+        const sent = await doFromScreen(variant, getOverview(), { kind: "transfer", accountId: Number(from.value), payeeId: Number(to.value), amountPaise });
         if (!sent) return void (status.textContent = "Nothing was sent.");
         status.textContent = `${formatRupees(amountPaise)} sent to ${payeeName}.`;
         amount.value = "";

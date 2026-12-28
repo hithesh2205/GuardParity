@@ -2,10 +2,11 @@ import type { DatabaseSync } from "node:sqlite";
 import { createHash, randomBytes } from "node:crypto";
 import path from "node:path";
 import express, { type NextFunction, type Request, type Response } from "express";
-import type { Variant } from "../variants.ts";
+import { waitsForApproval, type Variant } from "../variants.ts";
 import { passwordMatches } from "./db.ts";
 import {
-  approveTransfer, BankError, declineTransfer, parseTransfer, requestTransfer, requirePassword, transferNow, type Session,
+  approveRequest, BankError, declineRequest, parseAction, performNow, readRequest, requestAction, requirePassword, requireProof,
+  type Session,
 } from "./bank.ts";
 
 const COOKIE = "minibank_session";
@@ -26,6 +27,7 @@ export function createApp(db: DatabaseSync, variant: Variant) {
     next();
   });
   app.use(express.static(CLIENT_DIR));
+  app.get("/approve/:id", (_req, res) => res.sendFile(path.join(CLIENT_DIR, "index.html")));
 
   const api = express.Router();
   api.use((_req, res, next) => {
@@ -87,7 +89,7 @@ export function createApp(db: DatabaseSync, variant: Variant) {
   api.get("/overview", (_req, res) => {
     const { userId } = sessionOf(res);
     res.json({
-      name: (db.prepare("SELECT name FROM users WHERE id = ?").get(userId) as { name: string }).name,
+      ...db.prepare("SELECT name, email FROM users WHERE id = ?").get(userId),
       accounts: db.prepare("SELECT id, name, number, balance_paise AS balancePaise FROM accounts WHERE user_id = ? ORDER BY id").all(userId),
       payees: db.prepare("SELECT id, name, bank, number FROM payees WHERE user_id = ? ORDER BY name").all(userId),
     });
@@ -104,37 +106,30 @@ export function createApp(db: DatabaseSync, variant: Variant) {
     );
   });
 
-  if (variant === "unguarded") {
-    // DELIBERATELY VULNERABLE. The screen checks the password first, but this
-    // endpoint has no idea whether anyone was asked.
+  if (waitsForApproval(variant)) {
+    api.post("/requests", (req, res) => {
+      res.status(201).json(requestAction(db, sessionOf(res), parseAction(req.body?.kind, req.body)));
+    });
+    api.get("/requests/:id", (req, res) => void res.json(readRequest(db, sessionOf(res), req.params.id)));
+    api.post("/requests/:id/approve", (req, res) => {
+      res.json(approveRequest(db, sessionOf(res), req.params.id, req.body));
+    });
+    api.post("/requests/:id/decline", (req, res) => {
+      declineRequest(db, sessionOf(res), req.params.id);
+      res.status(204).end();
+    });
+  } else {
     api.post("/password-check", (req, res) => {
       requirePassword(db, sessionOf(res).userId, req.body?.password);
       res.json({ ok: true });
     });
-    api.post("/transfers", (req, res) => {
-      res.status(201).json(transferNow(db, sessionOf(res).userId, parseTransfer(req.body)));
-    });
-  }
-
-  if (variant === "server-enforced") {
-    api.post("/transfers", (req, res) => {
+    api.post("/actions/:kind", (req, res) => {
       const { userId } = sessionOf(res);
-      const input = parseTransfer(req.body);
-      requirePassword(db, userId, req.body?.password);
-      res.status(201).json(transferNow(db, userId, input));
-    });
-  }
-
-  if (variant === "guarded") {
-    api.post("/transfer-requests", (req, res) => {
-      res.status(201).json(requestTransfer(db, sessionOf(res), parseTransfer(req.body)));
-    });
-    api.post("/transfer-requests/:id/approve", (req, res) => {
-      res.json(approveTransfer(db, sessionOf(res), req.params.id, req.body?.password));
-    });
-    api.post("/transfer-requests/:id/decline", (req, res) => {
-      declineTransfer(db, sessionOf(res), req.params.id);
-      res.status(204).end();
+      const input = parseAction(req.params.kind, req.body);
+      // DELIBERATELY VULNERABLE in every other build that reaches this line:
+      // the server has no idea whether anyone was asked.
+      if (variant === "server-enforced") requireProof(db, userId, input.kind, req.body);
+      res.status(201).json(performNow(db, userId, input));
     });
   }
 

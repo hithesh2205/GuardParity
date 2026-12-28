@@ -25,6 +25,7 @@ footer { margin-top: auto; padding-block: 2.5rem 1.25rem; color: var(--color-ink
 
 /* Controls */
 .button {
+  display: inline-flex; align-items: center; justify-content: center; text-decoration: none;
   min-height: var(--control); padding: 0 1.125rem;
   border: 1px solid var(--color-field); border-radius: var(--radius);
   background: var(--color-paper); color: var(--color-ink); font: 600 var(--text-md) / 1.2 var(--font-body); cursor: pointer;
@@ -64,6 +65,11 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
 .wordmark:hover { color: var(--color-accent); }
 .wordmark:active { color: var(--color-accent-deep); }
 .top p { font-size: var(--text-sm); }
+.top nav { display: flex; gap: 1.25rem; }
+.top nav a { display: flex; align-items: center; min-height: var(--control); color: var(--color-ink-2); font-size: var(--text-sm); text-decoration: none; }
+.top nav a:hover, .top nav a[aria-current] { color: var(--color-ink); }
+.top nav a[aria-current] { text-decoration: underline; text-decoration-color: var(--color-accent); text-decoration-thickness: 2px; text-underline-offset: 0.4em; }
+.top nav a:active { color: var(--color-accent); }
 .top .text-button { font-size: var(--text-sm); }
 
 /* Passbook on the left, the transfer slip on the right */
@@ -102,16 +108,27 @@ tr:last-child td { border-bottom: 0; }
 /* Confirmation */
 dialog { width: min(27rem, calc(100% - 2rem)); max-height: calc(100dvh - 2rem); overflow-y: auto; padding: 1.75rem; border: 1px solid var(--color-ink); border-radius: var(--radius); background: var(--color-paper); color: inherit; }
 dialog::backdrop { background: var(--color-shade); }
-dialog form { display: grid; gap: 1.125rem; }
+.approval { display: grid; gap: 1.125rem; }
+.approval-page { width: 100%; max-width: 27rem; padding-top: 3.5rem; }
 .notice { padding-block: 0.75rem; border-block: 1px solid var(--color-ink); font-weight: 600; }
 .particulars { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0.5rem 1.25rem; }
 .particulars dt { color: var(--color-ink-2); }
+.particulars dd { overflow-wrap: anywhere; }
 .particulars dd span { display: block; color: var(--color-ink-2); font-size: var(--text-sm); }
 .actions { display: flex; flex-wrap: wrap; gap: 0.75rem; }
+
+/* Settings: what it is on the left, the control on the right */
+.settings { max-width: 46rem; padding-top: 2.5rem; }
+.settings section { display: grid; gap: 1rem 2.5rem; padding-block: 1.75rem; border-top: 1px solid var(--color-ink); }
+.settings section > div { display: grid; gap: 1.25rem; justify-items: start; max-width: 24rem; }
+.settings form { display: grid; gap: 0.375rem; justify-items: start; width: 100%; }
+.settings .field { width: 100%; }
+.settings .status { margin-bottom: 1.25rem; }
 
 /* Sign in: a closed passbook beside the form */
 .sign-in { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 2.5rem; padding-top: 1.5rem; }
 .sign-in main { max-width: 23rem; }
+.sign-in .notice { margin-bottom: 1.5rem; }
 .sign-in form { display: grid; gap: 0.75rem; margin-block: 2rem 1.5rem; }
 .sign-in form .button { justify-self: start; }
 .cover { display: flex; flex-direction: column; justify-content: space-between; min-height: 9rem; padding: 1.5rem 1.5rem 1.5rem 2.75rem; border-radius: var(--radius); background: linear-gradient(90deg, transparent 1.25rem, var(--color-ink-2) 1.25rem, var(--color-ink-2) calc(1.25rem + 1px), transparent calc(1.25rem + 1px)) var(--color-ink); color: var(--color-paper); }
@@ -124,6 +141,7 @@ dialog form { display: grid; gap: 1.125rem; }
 @media (min-width: 60rem) {
   .desk { grid-template-columns: minmax(0, 1fr) 18rem; gap: 4.5rem; }
   .desk aside { padding-top: 5.75rem; }
+  .settings section { grid-template-columns: 14rem minmax(0, 1fr); }
   .sign-in { grid-template-columns: 21rem minmax(0, 1fr); column-gap: 6rem; padding-top: 12dvh; }
   .cover { min-height: 29rem; }
   .cover-name { font-size: 2.75rem; }

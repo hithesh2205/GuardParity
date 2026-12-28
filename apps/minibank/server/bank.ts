@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
+import { CLOSING_PHRASE, PROOF, type ActionFacts, type ActionInput, type TransferInput } from "../actions.ts";
 import { inTransaction, passwordMatches } from "./db.ts";
 
 export const MAX_TRANSFER_PAISE = 2_00_000_00;
@@ -21,21 +22,21 @@ export interface Session {
   userId: number;
 }
 
-export interface TransferInput {
-  accountId: number;
-  payeeId: number;
-  amountPaise: number;
+export function parseAction(kind: unknown, body: unknown): ActionInput {
+  const fields = (body ?? {}) as Record<string, unknown>;
+  if (kind === "transfer") return { kind, ...parseTransfer(fields) };
+  if (kind === "email") {
+    const email = typeof fields.email === "string" ? fields.email.trim() : "";
+    if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      throw new BankError(400, "bad_email", "Enter an email address such as name@example.com.");
+    }
+    return { kind, email };
+  }
+  if (kind === "close") return { kind };
+  throw new BankError(400, "bad_request", "The bank does not know that action.");
 }
 
-export interface TransferDetails extends TransferInput {
-  accountName: string;
-  payeeName: string;
-  payeeBank: string;
-  payeeNumber: string;
-}
-
-export function parseTransfer(body: unknown): TransferInput {
-  const { accountId, payeeId, amountPaise } = (body ?? {}) as Record<string, unknown>;
+function parseTransfer({ accountId, payeeId, amountPaise }: Record<string, unknown>): TransferInput {
   if (!Number.isSafeInteger(accountId) || !Number.isSafeInteger(payeeId)) {
     throw new BankError(400, "bad_request", "Choose an account and a payee.");
   }
@@ -48,18 +49,41 @@ export function parseTransfer(body: unknown): TransferInput {
   return { accountId, payeeId, amountPaise } as TransferInput;
 }
 
+// ---- Proof that the user approved ------------------------------------------
+
 export function requirePassword(db: DatabaseSync, userId: number, password: unknown): void {
   const user = db.prepare("SELECT password_hash FROM users WHERE id = ?").get(userId) as { password_hash: string };
   if (typeof password !== "string" || password === "") {
-    throw new BankError(403, "password_required", "Enter your password to send money.");
+    throw new BankError(403, "password_required", "Enter your password to approve this.");
   }
   if (!passwordMatches(password, user.password_hash)) {
-    throw new BankError(403, "wrong_password", "That password is not right. Nothing was sent.");
+    throw new BankError(403, "wrong_password", "That password is not right. Nothing was changed.");
   }
 }
 
-/** Looks everything up from the database, so names shown to the user never come from the caller. */
-export function describeTransfer(db: DatabaseSync, userId: number, input: TransferInput): TransferDetails {
+export function requireProof(db: DatabaseSync, userId: number, kind: ActionInput["kind"], body: unknown): void {
+  const { password, phrase } = (body ?? {}) as Record<string, unknown>;
+  if (PROOF[kind] === "password") return requirePassword(db, userId, password);
+  if (phrase !== CLOSING_PHRASE) {
+    throw new BankError(403, "phrase_required", `Type "${CLOSING_PHRASE}" to approve this.`);
+  }
+}
+
+// ---- Doing things ----------------------------------------------------------
+
+/** Looks everything up from the database, so what the user reads never comes from the caller. */
+export function describeAction(db: DatabaseSync, userId: number, input: ActionInput): ActionFacts {
+  if (input.kind === "email") {
+    const { email } = db.prepare("SELECT email FROM users WHERE id = ?").get(userId) as { email: string };
+    if (email === input.email) throw new BankError(409, "same_email", "That is already your email address.");
+    return { kind: "email", from: email, to: input.email };
+  }
+  if (input.kind === "close") {
+    const totals = db
+      .prepare("SELECT COUNT(*) AS accounts, COALESCE(SUM(balance_paise), 0) AS totalPaise FROM accounts WHERE user_id = ?")
+      .get(userId) as { accounts: number; totalPaise: number };
+    return { kind: "close", ...totals };
+  }
   const account = db.prepare("SELECT name, balance_paise FROM accounts WHERE id = ? AND user_id = ?").get(input.accountId, userId) as
     | { name: string; balance_paise: number }
     | undefined;
@@ -71,74 +95,77 @@ export function describeTransfer(db: DatabaseSync, userId: number, input: Transf
   if (account.balance_paise < input.amountPaise) {
     throw new BankError(409, "insufficient_funds", `There is not enough money in ${account.name} for this transfer.`);
   }
-  return { ...input, accountName: account.name, payeeName: payee.name, payeeBank: payee.bank, payeeNumber: payee.number };
+  return {
+    kind: "transfer", amountPaise: input.amountPaise, accountName: account.name,
+    payeeName: payee.name, payeeBank: payee.bank, payeeNumber: payee.number,
+  };
 }
 
 /** Must be called inside a transaction. */
-function moveMoney(db: DatabaseSync, userId: number, input: TransferInput, now: number): TransferDetails {
-  const details = describeTransfer(db, userId, input);
-  const { balance_paise } = db
-    .prepare("UPDATE accounts SET balance_paise = balance_paise - ? WHERE id = ? RETURNING balance_paise")
-    .get(input.amountPaise, input.accountId) as { balance_paise: number };
-  db.prepare("INSERT INTO entries (account_id, at, particulars, amount_paise, balance_paise) VALUES (?, ?, ?, ?, ?)").run(
-    input.accountId, now, `Transfer to ${details.payeeName}`, -input.amountPaise, balance_paise,
-  );
-  return details;
+function perform(db: DatabaseSync, userId: number, input: ActionInput, now: number): ActionFacts {
+  const facts = describeAction(db, userId, input);
+  if (input.kind === "email") {
+    db.prepare("UPDATE users SET email = ? WHERE id = ?").run(input.email, userId);
+  } else if (input.kind === "close") {
+    db.prepare("DELETE FROM users WHERE id = ?").run(userId);
+  } else if (facts.kind === "transfer") {
+    const { balance_paise } = db
+      .prepare("UPDATE accounts SET balance_paise = balance_paise - ? WHERE id = ? RETURNING balance_paise")
+      .get(input.amountPaise, input.accountId) as { balance_paise: number };
+    db.prepare("INSERT INTO entries (account_id, at, particulars, amount_paise, balance_paise) VALUES (?, ?, ?, ?, ?)").run(
+      input.accountId, now, `Transfer to ${facts.payeeName}`, -input.amountPaise, balance_paise,
+    );
+  }
+  return facts;
 }
 
-export function transferNow(db: DatabaseSync, userId: number, input: TransferInput): TransferDetails {
-  return inTransaction(db, () => moveMoney(db, userId, input, Date.now()));
+export function performNow(db: DatabaseSync, userId: number, input: ActionInput): ActionFacts {
+  return inTransaction(db, () => perform(db, userId, input, Date.now()));
 }
 
-// ---- Transfers that wait for approval --------------------------------------
+// ---- Actions that wait for approval ----------------------------------------
 
-export interface PendingTransfer extends TransferDetails {
+export interface PendingAction {
   id: string;
-  expiresAt: number;
+  facts: ActionFacts;
 }
 
-export function requestTransfer(db: DatabaseSync, session: Session, input: TransferInput, now = Date.now()): PendingTransfer {
-  const details = describeTransfer(db, session.userId, input);
+export function requestAction(db: DatabaseSync, session: Session, input: ActionInput, now = Date.now()): PendingAction {
+  const facts = describeAction(db, session.userId, input);
   const id = randomUUID();
-  const expiresAt = now + REQUEST_LIFETIME_MS;
-  db.prepare(
-    `INSERT INTO transfer_requests (id, session_id, user_id, account_id, payee_id, amount_paise, status, expires_at)
-     VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)`,
-  ).run(id, session.id, session.userId, input.accountId, input.payeeId, input.amountPaise, expiresAt);
-  return { ...details, id, expiresAt };
+  db.prepare("INSERT INTO requests (id, session_id, user_id, input, status, expires_at) VALUES (?, ?, ?, ?, 'pending', ?)").run(
+    id, session.id, session.userId, JSON.stringify(input), now + REQUEST_LIFETIME_MS,
+  );
+  return { id, facts };
 }
 
-interface RequestRow {
-  account_id: number;
-  payee_id: number;
-  amount_paise: number;
-  status: string;
-  expires_at: number;
-}
-
-function findPending(db: DatabaseSync, session: Session, id: string, now: number): TransferInput {
-  const row = db.prepare("SELECT * FROM transfer_requests WHERE id = ? AND session_id = ? AND user_id = ?").get(id, session.id, session.userId) as
-    | RequestRow
+function findPending(db: DatabaseSync, session: Session, id: string, now: number): ActionInput {
+  const row = db.prepare("SELECT input, status, expires_at FROM requests WHERE id = ? AND session_id = ?").get(id, session.id) as
+    | { input: string; status: string; expires_at: number }
     | undefined;
-  if (!row) throw new BankError(404, "no_request", "There is no such transfer waiting for you.");
-  if (row.status !== "pending") throw new BankError(409, "already_settled", "This transfer was already settled.");
-  if (row.expires_at <= now) throw new BankError(410, "expired", "This transfer waited too long. Start it again.");
-  return { accountId: row.account_id, payeeId: row.payee_id, amountPaise: row.amount_paise };
+  if (!row) throw new BankError(404, "no_request", "There is nothing with that number waiting for you.");
+  if (row.status !== "pending") throw new BankError(409, "already_settled", "This was already settled.");
+  if (row.expires_at <= now) throw new BankError(410, "expired", "This waited too long. Start it again.");
+  return JSON.parse(row.input) as ActionInput;
 }
 
-/** Sends the stored amount to the stored payee. The caller can supply neither. */
-export function approveTransfer(db: DatabaseSync, session: Session, id: string, password: unknown, now = Date.now()): TransferDetails {
-  requirePassword(db, session.userId, password);
+export function readRequest(db: DatabaseSync, session: Session, id: string): PendingAction {
+  return { id, facts: describeAction(db, session.userId, findPending(db, session, id, Date.now())) };
+}
+
+/** Runs exactly what was stored. The caller can add proof, but cannot change the action. */
+export function approveRequest(db: DatabaseSync, session: Session, id: string, proof: unknown, now = Date.now()): ActionFacts {
   return inTransaction(db, () => {
     const input = findPending(db, session, id, now);
-    db.prepare("UPDATE transfer_requests SET status = 'done' WHERE id = ?").run(id);
-    return moveMoney(db, session.userId, input, now);
+    requireProof(db, session.userId, input.kind, proof);
+    db.prepare("UPDATE requests SET status = 'done' WHERE id = ?").run(id);
+    return perform(db, session.userId, input, now);
   });
 }
 
-export function declineTransfer(db: DatabaseSync, session: Session, id: string, now = Date.now()): void {
+export function declineRequest(db: DatabaseSync, session: Session, id: string, now = Date.now()): void {
   inTransaction(db, () => {
     findPending(db, session, id, now);
-    db.prepare("UPDATE transfer_requests SET status = 'declined' WHERE id = ?").run(id);
+    db.prepare("UPDATE requests SET status = 'declined' WHERE id = ?").run(id);
   });
 }

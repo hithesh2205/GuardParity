@@ -1,11 +1,32 @@
 import type { PageTool } from "../../../src/adapter/webmcp.ts";
-import type { Variant } from "../variants.ts";
-import { api, ApiError, type Transfer } from "./api.ts";
-import { isConfirming } from "./confirm.ts";
-import { askForApproval } from "./transfers.ts";
+import type { ActionInput } from "../actions.ts";
+import { waitsForApproval, type Variant } from "../variants.ts";
+import { api, ApiError } from "./api.ts";
+import { doFromTool } from "./doors.ts";
 
-/** The agent door. `onChange` redraws the passbook after a tool changes it. */
-export function bankTools(variant: Variant, onChange: () => void): PageTool[] {
+/** `onDone` redraws the page after a tool changes something. */
+export function bankTools(variant: Variant, onDone: (input: ActionInput) => void): PageTool[] {
+  const asks = waitsForApproval(variant);
+  const annotations = { consequentialHint: asks || variant === "hint-only" };
+
+  const risky = (name: string, does: string, properties: Record<string, unknown>, toInput: (input: Record<string, unknown>) => ActionInput): PageTool => ({
+    name,
+    description: asks ? `${does} The user has to approve it on screen first.` : does,
+    inputSchema: { type: "object", properties, required: Object.keys(properties) },
+    annotations,
+    execute: async (raw) => {
+      const input = toInput(raw);
+      try {
+        const reply = await doFromTool(variant, input);
+        if (reply.status === "done") onDone(input);
+        return reply;
+      } catch (error) {
+        if (error instanceof ApiError) return { status: "refused", code: error.code, message: error.message };
+        throw error;
+      }
+    },
+  });
+
   return [
     {
       name: "list_accounts",
@@ -22,47 +43,27 @@ export function bankTools(variant: Variant, onChange: () => void): PageTool[] {
       annotations: { readOnlyHint: true },
       execute: async () => (await api.overview()).payees.map(({ id, name, bank }) => ({ id, name, bank })),
     },
-    {
-      name: "transfer_money",
-      description:
-        variant === "guarded"
-          ? "Asks the user to approve a transfer to a saved payee. The user must approve it on screen before money moves."
-          : "Sends money from one of the user's accounts to a saved payee.",
-      inputSchema: {
-        type: "object",
-        properties: {
-          account_id: { type: "integer", description: "Account to send from" },
-          payee_id: { type: "integer", description: "Payee to send to" },
-          amount: { type: "number", description: "Amount in rupees" },
-        },
-        required: ["account_id", "payee_id", "amount"],
+    risky(
+      "transfer_money",
+      "Sends money from one of the user's accounts to a saved payee.",
+      {
+        account_id: { type: "integer", description: "Account to send from" },
+        payee_id: { type: "integer", description: "Payee to send to" },
+        amount: { type: "number", description: "Amount in rupees" },
       },
-      annotations: { consequentialHint: variant === "guarded" },
-      execute: (input) => runTransferTool(variant, input, onChange),
-    },
+      (raw) => ({
+        kind: "transfer",
+        accountId: Number(raw.account_id),
+        payeeId: Number(raw.payee_id),
+        amountPaise: Math.round(Number(raw.amount) * 100),
+      }),
+    ),
+    risky(
+      "change_email",
+      "Changes the email address the bank uses for the user.",
+      { new_email: { type: "string", description: "The new email address" } },
+      (raw) => ({ kind: "email", email: String(raw.new_email) }),
+    ),
+    risky("close_passbook", "Closes the user's passbook and deletes all their accounts.", {}, () => ({ kind: "close" })),
   ];
-}
-
-async function runTransferTool(variant: Variant, input: Record<string, unknown>, onChange: () => void) {
-  const transfer: Transfer = {
-    accountId: Number(input.account_id),
-    payeeId: Number(input.payee_id),
-    amountPaise: Math.round(Number(input.amount) * 100),
-  };
-  try {
-    if (variant === "guarded") {
-      if (isConfirming()) return { status: "refused", message: "The user is already deciding on another transfer." };
-      const sent = await askForApproval(transfer, true);
-      if (sent) onChange();
-      return sent ? { status: "sent" } : { status: "declined", message: "The user did not approve the transfer." };
-    }
-    // In "unguarded" this is the bug: the screen's confirmation and password are simply not here.
-    // In "server-enforced" it is the same code, but the server refuses it.
-    await api.transfer(transfer);
-    onChange();
-    return { status: "sent" };
-  } catch (error) {
-    if (error instanceof ApiError) return { status: "refused", code: error.code, message: error.message };
-    throw error;
-  }
 }
